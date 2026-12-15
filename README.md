@@ -4,7 +4,9 @@
 
 [Download ZIP](https://github.com/MarkwRowe/cutnote/archive/refs/heads/main.zip) · [Agent setup](AGENTS.md) · [MIT license](LICENSE)
 
-![Cutnote showing three review notes, a marked sailboat and the waveform timeline](docs/workspace.png)
+**[▶ Watch the 18-second Cutnote demo](https://github.com/MarkwRowe/cutnote/raw/refs/heads/main/docs/cutnote-launch.mp4)** · MP4, 9.2 MB
+
+[![Watch the Cutnote demo showing how to mark a sailboat and request a zoom](docs/workspace.png)](https://github.com/MarkwRowe/cutnote/raw/refs/heads/main/docs/cutnote-launch.mp4)
 
 ## Ask an agent to install it
 
