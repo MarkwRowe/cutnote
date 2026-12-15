@@ -927,8 +927,7 @@ body.hideRight {
   #status,
   #keys,
   .hint,
-  #title,
-  .viewerbar .grow ~ #layout {
+  #title {
     display: none;
   }
   .transport,
@@ -1166,5 +1165,25 @@ body.hideRight {
   #blank small,
   .demo-icon {
     display: none;
+  }
+}
+
+#cursor.long {
+  width: 118px;
+}
+#safebox.wide {
+  inset: 5%;
+}
+#layout {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 850px) {
+  .viewerbar {
+    flex-wrap: wrap;
+    height: auto;
+  }
+  .viewerbar button {
+    font-size: 11px;
+    padding: 2px 4px;
   }
 }

@@ -77,6 +77,7 @@ class ReviewTests(unittest.TestCase):
 
     def test_review(self):
         clip = self.sample()
+        self.assertEqual(clip["aspect"], "16:9")
         route = "save/" + clip["id"]
         clip.update(
             notes=[
@@ -113,7 +114,7 @@ class ReviewTests(unittest.TestCase):
         info = app.probe(exported)
         self.assertEqual(
             [info[k] for k in ("width", "height", "frames", "fps", "codec", "audio")],
-            [1080, 1920, 48, 60, "h264", "aac"],
+            [1920, 1080, 48, 60, "h264", "aac"],
         )
         pcm = app.np.frombuffer(
             app.run(
@@ -140,12 +141,24 @@ class ReviewTests(unittest.TestCase):
         clip.update(version=1, edits=[dict(a=0, b=59, kind="cut")])
         self.assertEqual(self.post(route, json=clip).status_code, 400)
 
+    def test_formats(self):
+        self.assertEqual(app.canvas({"width": 1920, "height": 1080}), (1080, 1920))
+        self.assertEqual(app.tc(3601 * 60 + 17), "01:00:01.17")
+        self.assertEqual(app.tc(3599 * 60 + 59), "59:59.59")
+        self.assertEqual(app.canvas({"aspect": "16:9"}), (1920, 1080))
+        self.assertEqual(
+            app.keep({"frames": 216310, "edits": [dict(a=8, b=216200, kind="cut")]}),
+            [(0, 8), (216201, 216310)],
+        )
+
     def test_silent_proxy(self):
         clip = self.sample(False)
         self.assertEqual(clip["playback"], "playback.mp4")
+        clip["aspect"] = "9:16"
         clip["layout"] = "fit"
         self.assertEqual(self.post("save/" + clip["id"], json=clip).status_code, 200)
         info = app.probe(app.OUT / self.finish(self.post("export/" + clip["id"])))
+        self.assertEqual((info["width"], info["height"]), (1080, 1920))
         self.assertIsNone(info["audio"])
         self.assertEqual(info["frames"], 60)
 

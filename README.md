@@ -1,6 +1,6 @@
 # Cutnote
 
-**Open-source video review for Shorts, Reels and TikTok.** Pause on a frame, draw a box around what needs changing and leave a note. Save the entire round as one prompt with exact timing and coordinates for a local editing agent.
+**Open-source video review for long-form videos, Shorts, Reels and TikTok.** Pause on a frame, draw a box around what needs changing and leave a note. Save the entire round as one prompt with exact timing and coordinates for a local editing agent.
 
 [Download ZIP](https://github.com/MarkwRowe/cutnote/archive/refs/heads/main.zip) · [Agent setup](AGENTS.md) · [MIT license](LICENSE)
 
@@ -29,8 +29,8 @@ Open [127.0.0.1:47892](http://127.0.0.1:47892/) in a desktop browser with H.264 
 
 ## Review a clip
 
-1. **Import** a video or drop it on the player. Choose **Fill** to crop or **Fit** to keep the full image. Set the framing before marking areas.
-2. **Find the moment.** Space plays or pauses. Use the arrows to step one timeline frame, Shift + arrow for one second, or scroll on the timeline. Click the timecode to enter seconds or `MM:SS.FF`. At 60 fps, `00:04.30` is 4.5 seconds.
+1. **Import** a video or drop it on the player. Clips can be up to six hours long. Wide videos start in **16:9**, while vertical and square clips start in **9:16**. Existing reviews keep their framing. Click the aspect ratio above the player to switch formats. Choose **Fill** to crop or **Fit** to keep the full image. Set the framing before marking areas.
+2. **Find the moment.** Space plays or pauses. Use the arrows to step one timeline frame, Shift + arrow for one second, or scroll on the timeline. Click the timecode to enter seconds, `MM:SS.FF` or `HH:MM:SS.FF`. For long videos, zoom into the timeline with **+** for finer navigation. At 60 fps, `00:04.30` is 4.5 seconds.
 3. **Point to a change.** Draw a box on the paused video or press **N** for the whole picture. Drag the timeline to select a range. Drawing pins the current frame. Click **Use range** to bring back a qualifying selection. Esc clears the selection.
 4. **Write or dictate** your note. Press **Ctrl + Enter** to save it. Select **Remember style** for reusable preferences. Resolving a note keeps its saved preference until you uncheck it.
 5. **Save round → Copy prompt** collects the library into a single request. Paste it into a local editing agent to ask for a revised preview. The agent needs access to the referenced files. Cutnote sends nothing automatically.
@@ -41,7 +41,7 @@ Open [127.0.0.1:47892](http://127.0.0.1:47892/) in a desktop browser with H.264 
 
 ## What gets exported?
 
-**Cut** and **Mute** apply to the selected range. **Export → Export MP4** writes a new 1080 × 1920, 60 fps H.264 video with AAC when the clip has audio. Low frame rates use repeated frames. Your original is preserved. Notes, boxes, guides, playback speed and the preview speaker switch stay out of the export. Creative requests like new captions and zooms need a separate editing pass.
+**Cut** and **Mute** apply to the selected range. **Export → Export MP4** writes a new 60 fps H.264 video in landscape (1920 × 1080) or portrait (1080 × 1920) with AAC when the clip has audio. Low frame rates use repeated frames. Your original is preserved. Notes, boxes, guides, playback speed and the preview speaker switch stay out of the export. Creative requests like new captions and zooms need a separate editing pass.
 
 ## Local files and privacy
 

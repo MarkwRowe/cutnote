@@ -127,7 +127,7 @@ def probe(file):
     a, b = map(float, s["avg_frame_rate"].split("/"))
     dur = float(s.get("duration") or inf["format"]["duration"])
     if not 0 < dur <= 21600:
-        raise ValueError("Unsupported clip length.")
+        raise ValueError("Select a clip longer than zero and up to six hours.")
     return dict(
         width=w,
         height=h,
@@ -140,6 +140,65 @@ def probe(file):
             None,
         ),
     )
+
+
+CANVASES = {"9:16": (1080, 1920), "16:9": (1920, 1080)}
+
+
+def canvas(clip):
+    # Clips saved before v1.1 were always reviewed in portrait, even for wide sources.
+    return CANVASES[clip.get("aspect", "9:16")]
+
+
+def waveform(movie, meta):
+    # Bound the working set regardless of the duration. Use the video timebase
+    # for bin positions so a shorter audio stream does not stretch to fill it.
+    rate = 4000
+    total = max(1, round(meta["seconds"] * rate))
+    bins = max(1200, min(24000, round(meta["seconds"] * 10)))
+    levels = np.zeros(bins, np.float32)
+    if not meta["audio"]:
+        return levels.tolist()
+    cmd = [
+        FF,
+        "-nostdin",
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-i",
+        movie,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(rate),
+        "-f",
+        "s16le",
+        "-",
+    ]
+    offset = 0
+    with (
+        tempfile.TemporaryFile() as errors,
+        sp.Popen(cmd, stdout=sp.PIPE, stderr=errors, **silent) as proc,
+    ):
+        while block := proc.stdout.read(262144):
+            samples = np.frombuffer(block, "<i2")
+            stop = min(total, offset + samples.size)
+            if offset < stop:
+                idx = np.arange(offset, stop, dtype=np.int64) * bins // total
+                starts = np.r_[0, np.flatnonzero(np.diff(idx)) + 1]
+                peak = np.maximum.reduceat(
+                    np.abs(samples[: stop - offset].astype(np.float32)), starts
+                )
+                np.maximum.at(levels, idx[starts], peak)
+            offset += samples.size
+        if proc.wait():
+            errors.seek(0)
+            raise ValueError(errors.read().decode(errors="replace")[-480:])
+    return np.round(
+        np.minimum(1, levels / max(np.percentile(levels, 99), 1)) ** 0.58, 3
+    ).tolist()
 
 
 def prepare(d, title, original):
@@ -223,38 +282,7 @@ def prepare(d, title, original):
             d / "poster.jpg",
         ]
     )
-    peaks = [0] * 1200
-    if meta["audio"]:
-        samples = np.frombuffer(
-            run(
-                [
-                    FF,
-                    "-v",
-                    "error",
-                    "-protocol_whitelist",
-                    "file,pipe",
-                    "-i",
-                    movie,
-                    "-vn",
-                    "-ac",
-                    "1",
-                    "-ar",
-                    "4000",
-                    "-f",
-                    "s16le",
-                    "-",
-                ]
-            ),
-            "<i2",
-        )
-        if samples.size:
-            wave = np.abs(
-                np.pad(samples.astype("float32"), (0, (-samples.size) % 1200))
-            ).reshape(1200, -1)
-            amp = wave.max(1)
-            peaks = np.round(
-                np.minimum(1, amp / max(np.percentile(amp, 99), 1)) ** 0.58, 3
-            ).tolist()
+    peaks = waveform(movie, meta)
     doc = dict(
         id=d.name,
         title=title,
@@ -264,6 +292,7 @@ def prepare(d, title, original):
         peaks=peaks,
         notes=[],
         edits=[],
+        aspect="16:9" if meta["width"] > meta["height"] else "9:16",
         layout="fill",
         pan=50,
         version=0,
@@ -278,7 +307,10 @@ def stamp():
 
 
 def tc(i):
-    return f"{i // 3600:02}:{i // 60 % 60:02}.{i % 60:02}"
+    hours, rest = divmod(i, 216000)
+    return (
+        f"{hours:02}:" if hours else ""
+    ) + f"{rest // 3600:02}:{rest // 60 % 60:02}.{rest % 60:02}"
 
 
 def locate(id):
@@ -314,7 +346,7 @@ def snapshot(folder=None):
         "# Cutnote review",
         datetime.now().isoformat(timespec="seconds"),
         "",
-        "Timecodes are MM:SS.FF at 60 fps on the original clip. Range ends are inclusive. Areas use normalized portrait coordinates from the top left. Review notes are creative requests for the next pass. Keep annotations out of the final video.",
+        "Timecodes are [HH:]MM:SS.FF at 60 fps on the original clip. Range ends are inclusive. Areas use normalized output canvas coordinates from the top left. Review notes are creative requests for the next pass. Keep annotations out of the final video.",
         "",
         style.replace("# Editing", "## Editing"),
     ]
@@ -323,7 +355,7 @@ def snapshot(folder=None):
             "",
             "## " + c["title"],
             str(LIB / c["id"] / c["original"]),
-            f"Framing {c['layout']}, position {c['pan']}%.",
+            f"Canvas {canvas(c)[0]} × {canvas(c)[1]}. Framing {c['layout']}, position {c['pan']}%.",
             "",
         ]
         for e in c["edits"]:
@@ -355,6 +387,8 @@ def snapshot(folder=None):
                 clips=[
                     {
                         **{k: v for k, v in c.items() if k != "peaks"},
+                        "aspect": c.get("aspect", "9:16"),
+                        "output": dict(width=canvas(c)[0], height=canvas(c)[1], fps=60),
                         "path": str(LIB / c["id"] / c["original"]),
                     }
                     for c in clips
@@ -392,7 +426,11 @@ def update(doc, data):
         doc[key] = items
     if data["layout"] not in ("fit", "fill"):
         raise ValueError("Unknown layout.")
+    aspect = data.get("aspect", doc.get("aspect", "9:16"))
+    if aspect not in CANVASES:
+        raise ValueError("Choose 9:16 or 16:9.")
     doc.update(
+        aspect=aspect,
         layout=data["layout"],
         pan=max(0, min(100, float(data["pan"]))),
         version=doc["version"] + 1,
@@ -434,6 +472,7 @@ def job(target, *args):
 
 
 def export(j, doc):
+    width, height = canvas(doc)
     spans = keep(doc)
     if not spans:
         raise ValueError("The whole clip is cut.")
@@ -463,15 +502,15 @@ def export(j, doc):
     if (
         not doc["edits"]
         and (doc["width"], doc["height"], doc["fps"], doc["codec"], doc["audio"])
-        == (1080, 1920, 60, "h264", "aac")
+        == (width, height, 60, "h264", "aac")
         and doc["original"] == "source.mp4"
     ):
         cmd += ["-map", "0:v:0", "-map", "0:a:0", "-c", "copy"]
     else:
         pan = doc["pan"] / 100
-        zoom = f"scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,crop=1080:1920:(iw-1080)*{pan}:(ih-1920)*{pan}"
+        zoom = f"scale={width}:{height}:force_original_aspect_ratio=increase:force_divisible_by=2,crop={width}:{height}:(iw-{width})*{pan}:(ih-{height})*{pan}"
         if doc["layout"] == "fit":
-            zoom = "scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black"
+            zoom = f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black"
         fc = [
             "[0:v:0]setpts=PTS-STARTPTS,fps=60,tpad=stop_mode=clone:stop_duration=0.1,trim=end_frame="
             + str(doc["frames"])
@@ -487,7 +526,7 @@ def export(j, doc):
                 if e["kind"] == "mute":
                     af += f",volume=0:enable='between(n,{e['a']},{e['b']})'"
             fc.append(af + "[a0]")
-        # One video pass. Audio runs in sample-accurate segments.
+        # Both streams select the same frame indices.
         expr = "+".join(f"between(n,{a},{b - 1})" for a, b in spans)
         fc.append(
             f"[v0]select='{expr}',setpts=N/(60*TB),{zoom},setsar=1,format=yuv420p[vid]"
@@ -547,7 +586,7 @@ def export(j, doc):
                     raise ValueError(err.read().decode(errors="replace")[-480:])
         info = probe(temp)
         if (
-            (info["width"], info["height"], info["fps"]) != (1080, 1920, 60)
+            (info["width"], info["height"], info["fps"]) != (width, height, 60)
             or abs(info["frames"] - length) > 1
             or (audio and not info["audio"])
         ):

@@ -17,12 +17,18 @@ const esc = (x) =>
   );
 const clamp = (n, a = 0, b = 1) => Math.max(a, Math.min(b, n)),
   pad = (n) => String(n).padStart(2, "0");
-const tc = (f) =>
-  pad(Math.floor(f / 3600)) +
-  ":" +
-  pad(Math.floor(f / 60) % 60) +
-  "." +
-  pad(f % 60);
+const tc = (f) => {
+  const hours = Math.floor(f / 216000);
+  return (
+    (hours ? pad(hours) + ":" : "") +
+    pad(Math.floor(f / 3600) % 60) +
+    ":" +
+    pad(Math.floor(f / 60) % 60) +
+    "." +
+    pad(f % 60)
+  );
+};
+const output = () => (c?.aspect === "16:9" ? [1920, 1080] : [1080, 1920]);
 const span = (n) => tc(n.a) + (n.a !== n.b ? " – " + tc(n.b) : "");
 const on = (id, fn) => ($(id).onclick = fn);
 document
@@ -104,6 +110,7 @@ function persist() {
     data = structuredClone({
       notes: c.notes,
       edits: c.edits,
+      aspect: c.aspect,
       layout: c.layout,
       pan: c.pan,
     });
@@ -247,6 +254,8 @@ async function select(x) {
     return;
   }
   c = x;
+  c.aspect ??= "9:16";
+  $("cursor").classList.toggle("long", c.frames >= 216000);
   undo = [];
   redo = [];
   filter = "all";
@@ -287,13 +296,14 @@ async function select(x) {
   status();
 }
 function fit() {
-  const w = Math.min(
-    $("stage").clientWidth,
-    ($("stage").clientHeight * 9) / 16,
+  const [width, height] = output();
+  const scale = Math.min(
+    $("stage").clientWidth / width,
+    $("stage").clientHeight / height,
   );
   Object.assign($("screen").style, {
-    width: w + "px",
-    height: (w * 16) / 9 + "px",
+    width: scale * width + "px",
+    height: scale * height + "px",
   });
 }
 new ResizeObserver(fit).observe($("stage"));
@@ -301,7 +311,14 @@ function layout() {
   v.style.objectFit = c.layout === "fit" ? "contain" : "cover";
   v.style.objectPosition =
     c.layout === "fit" ? "50% 50%" : pct(c.pan / 100) + " " + pct(c.pan / 100);
-  label("layout", "crop", c.layout === "fit" ? "Fit" : "Fill");
+  fit();
+  $("spec").textContent = c.aspect + "  ·  1080p  ·  60 fps";
+  $("safebox").classList.toggle("wide", c.aspect === "16:9");
+  label(
+    "layout",
+    "crop",
+    c.aspect + " · " + (c.layout === "fit" ? "Fit" : "Fill"),
+  );
 }
 function showNotes() {
   page.remove("focus", "hideRight", "drawer");
@@ -501,11 +518,19 @@ $("cursor").onkeydown = (e) => {
 };
 $("cursor").onblur = () => {
   const s = $("cursor").value.trim(),
+    hour = s.match(/^(\d+):([0-5]\d):([0-5]\d)(?:\.([0-5]\d))?$/),
     m = s.match(/^(\d+):([0-5]?\d)(?:[.:]([0-5]?\d))?$/);
-  if (m) jump(+m[1] * 3600 + +m[2] * 60 + Number(m[3] || 0));
+  if (hour)
+    jump(
+      +hour[1] * 216000 +
+        +hour[2] * 3600 +
+        +hour[3] * 60 +
+        Number(hour[4] || 0),
+    );
+  else if (m) jump(+m[1] * 3600 + +m[2] * 60 + Number(m[3] || 0));
   else if (/^\d+(\.\d+)?$/.test(s)) jump(Number(s) * 60);
   else {
-    toast("Enter seconds or MM:SS.FF at 60 fps.");
+    toast("Enter seconds, MM:SS.FF or HH:MM:SS.FF at 60 fps.");
     display();
   }
 };
@@ -517,7 +542,8 @@ function timeline() {
     [
       1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200, 18000,
       36000, 108000, 216000,
-    ].find((x) => (x * w) / c.frames >= 67) || 216000;
+    ].find((x) => (x * w) / c.frames >= (c.frames >= 216000 ? 90 : 67)) ||
+    216000;
   let html = "";
   for (let i = 0; i < c.frames; i += step) {
     html +=
@@ -548,7 +574,11 @@ function timeline() {
 new ResizeObserver(timeline).observe($("timeline"));
 $("zoom").oninput = () => {
   if (c) {
-    $("timeline").style.width = +$("zoom").value * 100 + "%";
+    const level = Number($("zoom").value);
+    const maxZoom = clamp(c.frames / 1800, 12, 240);
+    const factor = level * Math.pow(maxZoom / 12, (level - 1) / 11);
+    $("timeline").style.width = factor * 100 + "%";
+    $("zoom").title = "Timeline zoom · " + factor.toFixed(1) + "×";
     $("scroll").scrollLeft =
       ($("timeline").clientWidth * f) / c.frames - $("scroll").clientWidth / 2;
   }
@@ -1032,23 +1062,43 @@ function folder(key) {
 }
 on("layout", () => {
   if (!c) return;
-  const old = { layout: c.layout, pan: c.pan };
+  const old = { aspect: c.aspect, layout: c.layout, pan: c.pan };
   modal(
-    "Portrait framing",
-    '<p>Choose how this clip fits the 9:16 canvas. Saved areas stay in the same place on the canvas.</p><div class="row"><button id="fill" class="border">Fill · crop edges</button><button id="fit" class="border">Fit · black bars</button></div><div id="panBox"><p>Crop position</p><input aria-label="Crop position" type="range" id="pan" value="' +
+    "Video framing",
+    '<p>Output format</p><div class="row"><button class="border" id="wide">16:9 · Landscape</button><button class="border" id="tall">9:16 · Portrait</button></div>' +
+      '<p>Picture</p><div class="row"><button id="fill" class="border">Fill · crop edges</button><button id="fit" class="border">Fit · black bars</button></div><div id="panBox"><p>Crop position</p><input aria-label="Crop position" type="range" id="pan" value="' +
       c.pan +
-      '"></div><p class="subtle">' +
-      c.width +
-      " × " +
-      c.height +
-      ' source → 1080 × 1920 output</p><button class="primary" id="apply">Apply framing</button>',
+      '"></div>' +
+      '<p class="subtle" id="outputSize"></p><p id="boxWarning" hidden>Saved boxes keep their position on the canvas. Check them after reframing.</p><button class="primary" id="apply">Apply framing</button>',
   );
   const preview = () => {
     for (const id of ["fit", "fill"])
       $(id).classList.toggle("on", c.layout === id);
-    $("panBox").hidden = c.layout === "fit" || c.width * 16 === c.height * 9;
+    for (const id of ["wide", "tall"])
+      $(id).classList.toggle("on", (id === "wide") === (c.aspect === "16:9"));
+    const [width, height] = output();
+    $("panBox").hidden =
+      c.layout === "fit" || c.width * height === c.height * width;
+    $("outputSize").textContent =
+      c.width +
+      " × " +
+      c.height +
+      " source → " +
+      width +
+      " × " +
+      height +
+      " output";
+    $("boxWarning").hidden = !(rect || c.notes.some((n) => n.rect));
     layout();
   };
+  on("wide", () => {
+    c.aspect = "16:9";
+    preview();
+  });
+  on("tall", () => {
+    c.aspect = "9:16";
+    preview();
+  });
   for (const id of ["fit", "fill"])
     on(id, () => {
       c.layout = id;
@@ -1186,15 +1236,19 @@ on("history", () => historyList(lib.exports, "Exports"));
 on("export", () => {
   if (!c || voice) return;
   modal(
-    "Export portrait video",
+    c.aspect === "16:9" ? "Export landscape video" : "Export portrait video",
     "<h3>" +
       esc(c.title) +
-      '</h3><p class="green">1080 × 1920 · 9:16 · 60 fps · H.264 MP4</p><p>' +
+      '</h3><p class="green">' +
+      output().join(" × ") +
+      " · " +
+      c.aspect +
+      " · 60 fps · H.264 MP4</p><p>" +
       tc(lengthOf(c.edits)) +
       " after " +
       c.edits.length +
       (c.edits.length === 1 ? " timeline edit." : " timeline edits.") +
-      ' The current framing, cuts and muted ranges will be applied. Notes and guides stay out of the video.</p><p class="subtle">A new file will be saved in Cutnote / Exports.</p><button id="render" class="primary">' +
+      ' The current framing, cuts and muted ranges will be applied. Notes and guides stay out of the video.</p><p class="subtle">A new file will be saved in your Exports folder.</p><button id="render" class="primary">' +
       icon("download") +
       "Export MP4</button>",
   );
@@ -1354,7 +1408,7 @@ on("keys", () =>
           "</span></div>",
       )
       .join("") +
-      "<p>Click the timecode to jump. Enter seconds or MM:SS.FF, where FF is a frame from 00 to 59.</p>",
+      "<p>Click the timecode to jump. Enter seconds, MM:SS.FF or HH:MM:SS.FF, where FF is a frame from 00 to 59.</p>",
   ),
 );
 window.addEventListener("keydown", (e) => {
