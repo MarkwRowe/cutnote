@@ -1,0 +1,833 @@
+"""Cutnote. Single-user, loopback-only editor and review desk."""
+
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+import uuid
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from werkzeug.exceptions import HTTPException
+from werkzeug.serving import make_server
+
+from settings import DATA, MODEL
+
+APP = Path(__file__).resolve().parent
+
+LIB = DATA / "Library"
+OUT = DATA / "Exports"
+ROUNDS = DATA / "Rounds"
+for d in [LIB, OUT, ROUNDS]:
+    d.mkdir(exist_ok=True, parents=True)
+PORT = int(os.environ.get("CUTNOTE_PORT", "47892"))
+HOST = f"127.0.0.1:{PORT}"
+URL = "http://" + HOST
+
+
+def media_tools():
+    ff, fp = shutil.which("ffmpeg"), shutil.which("ffprobe")
+    if ff and fp and os.getenv("CUTNOTE_BUNDLED_FFMPEG") != "1":
+        return ff, fp
+    try:
+        import ffmpeg
+
+        if ffmpeg.FFMPEG_PATH and ffmpeg.FFPROBE_PATH:
+            return str(ffmpeg.FFMPEG_PATH), str(ffmpeg.FFPROBE_PATH)
+    except ImportError:
+        pass
+    raise SystemExit(
+        "Install FFmpeg with FFprobe and libx264 on PATH, then run run.py --check."
+    )
+
+
+FF, FP = media_tools()
+
+
+def dictation_ready():
+    import importlib.util
+
+    return MODEL.is_file() and importlib.util.find_spec("pywhispercpp") is not None
+
+
+silent = {"creationflags": getattr(sp, "CREATE_NO_WINDOW", 0)}
+
+
+def run(args, data=None):
+    r = sp.run(args, input=data, stdout=sp.PIPE, stderr=sp.PIPE, **silent)
+    if r.returncode:
+        raise ValueError(
+            r.stderr.decode(errors="replace")[-500:] or "Could not process this file."
+        )
+    return r.stdout
+
+
+def put(p, v):
+    tmp = p.with_suffix(".tmp-" + uuid.uuid4().hex)
+    tmp.write_text(
+        v if isinstance(v, str) else json.dumps(v, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    os.replace(tmp, p)
+
+
+def get(p, default=None):
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else default
+
+
+def probe(file):
+    inf = json.loads(
+        run(
+            [
+                FP,
+                "-v",
+                "error",
+                "-show_streams",
+                "-show_format",
+                "-of",
+                "json",
+                "-protocol_whitelist",
+                "file,pipe",
+                file,
+            ]
+        )
+    )
+    s = next(
+        (
+            s
+            for s in inf["streams"]
+            if s["codec_type"] == "video" and not s["disposition"]["attached_pic"]
+        ),
+        None,
+    )
+    if not s:
+        raise ValueError("Select a video file.")
+    rotation = next(
+        (
+            int(item["rotation"])
+            for item in s.get("side_data_list", [])
+            if "rotation" in item
+        ),
+        0,
+    )
+    w, h = s["width"], s["height"]
+    if rotation % 180:
+        w, h = h, w
+    a, b = map(float, s["avg_frame_rate"].split("/"))
+    dur = float(s.get("duration") or inf["format"]["duration"])
+    if not 0 < dur <= 21600:
+        raise ValueError("Unsupported clip length.")
+    return dict(
+        width=w,
+        height=h,
+        seconds=dur,
+        fps=round(a / (b or 1), 3),
+        frames=max(1, round(dur * 60)),
+        codec=s["codec_name"],
+        audio=next(
+            (s["codec_name"] for s in inf["streams"] if s["codec_type"] == "audio"),
+            None,
+        ),
+    )
+
+
+def prepare(d, title, original):
+    meta = probe(original)
+    movie = original
+    if (
+        original.suffix.lower() != ".mp4"
+        or meta["codec"] != "h264"
+        or meta["audio"] not in (None, "aac")
+    ):
+        movie = d / "playback.mp4"
+        run(
+            [
+                FF,
+                "-loglevel",
+                "error",
+                "-y",
+                "-protocol_whitelist",
+                "file,pipe",
+                "-i",
+                original,
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-vf",
+                "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "17",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-movflags",
+                "+faststart",
+                movie,
+            ]
+        )
+    count = min(120, max(24, int(meta["seconds"] * 1.25)))
+    run(
+        [
+            FF,
+            "-v",
+            "error",
+            "-y",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+            movie,
+            "-vf",
+            f"fps={count}/{meta['seconds']}:round=up,scale=90:128:force_original_aspect_ratio=increase,crop=90:128,tile={count}x1",
+            "-frames:v",
+            "1",
+            "-q:v",
+            "4",
+            d / "strip.jpg",
+        ]
+    )
+    run(
+        [
+            FF,
+            "-v",
+            "error",
+            "-y",
+            "-ss",
+            str(min(4.5, meta["seconds"] * 0.25)),
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+            movie,
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=176:220:force_original_aspect_ratio=increase,crop=176:220",
+            "-q:v",
+            "3",
+            d / "poster.jpg",
+        ]
+    )
+    peaks = [0] * 1200
+    if meta["audio"]:
+        samples = np.frombuffer(
+            run(
+                [
+                    FF,
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file,pipe",
+                    "-i",
+                    movie,
+                    "-vn",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    "4000",
+                    "-f",
+                    "s16le",
+                    "-",
+                ]
+            ),
+            "<i2",
+        )
+        if samples.size:
+            wave = np.abs(
+                np.pad(samples.astype("float32"), (0, (-samples.size) % 1200))
+            ).reshape(1200, -1)
+            amp = wave.max(1)
+            peaks = np.round(
+                np.minimum(1, amp / max(np.percentile(amp, 99), 1)) ** 0.58, 3
+            ).tolist()
+    doc = dict(
+        id=d.name,
+        title=title,
+        original=original.name,
+        playback=movie.name,
+        count=count,
+        peaks=peaks,
+        notes=[],
+        edits=[],
+        layout="fill",
+        pan=50,
+        version=0,
+        **meta,
+    )
+    put(d / "clip.json", doc)
+    return doc
+
+
+def stamp():
+    return datetime.now().strftime("%Y-%m-%d %H-%M-%S-%f")[:-3]
+
+
+def tc(i):
+    return f"{i // 3600:02}:{i // 60 % 60:02}.{i % 60:02}"
+
+
+def locate(id):
+    if (
+        not re.fullmatch("[a-z0-9_-]{1,48}", id)
+        or not (LIB / id / "clip.json").is_file()
+    ):
+        abort(404)
+    return LIB / id
+
+
+def docs():
+    return [
+        get(p)
+        for p in sorted(LIB.glob("*/clip.json"), key=lambda f: f.parent.stat().st_ctime)
+    ]
+
+
+def snapshot(folder=None):
+    clips = docs()
+    rules = list(
+        dict.fromkeys(n["text"] for c in clips for n in c["notes"] if n["remember"])
+    )
+    manual = get(DATA / "style.json", {"text": ""})
+    style = (
+        "# Editing preferences\n\n"
+        + manual["text"]
+        + "\n\n"
+        + "\n".join("- " + x for x in rules)
+    )
+    put(DATA / "Editing style.md", style)
+    text = [
+        "# Cutnote review",
+        datetime.now().isoformat(timespec="seconds"),
+        "",
+        "Timecodes are MM:SS.FF at 60 fps on the original clip. Range ends are inclusive. Areas use normalized portrait coordinates from the top left. Review notes are creative requests for the next pass. Keep annotations out of the final video.",
+        "",
+        style.replace("# Editing", "## Editing"),
+    ]
+    for c in clips:
+        text += [
+            "",
+            "## " + c["title"],
+            str(LIB / c["id"] / c["original"]),
+            f"Framing {c['layout']}, position {c['pan']}%.",
+            "",
+        ]
+        for e in c["edits"]:
+            text.append(f"- Timeline {e['kind']} {tc(e['a'])} – {tc(e['b'])}")
+        for n in sorted(c["notes"], key=lambda v: v["a"]):
+            span = tc(n["a"]) + (" – " + tc(n["b"]) if n["b"] > n["a"] else "")
+            reg = n["rect"]
+            area = (
+                "full frame"
+                if not reg
+                else "x, y, width, height = " + ", ".join(f"{x:.1%}" for x in reg)
+            )
+            if reg and n.get("frame", n["a"]) != n["a"]:
+                area += " · marked at " + tc(n["frame"])
+            text += [
+                "",
+                f"- [{'x' if n['done'] else ' '}] **{span}** · {n['tag']} · {area}"
+                + (" · reusable" if n["remember"] else ""),
+                "  " + n["text"].replace("\n", "\n  "),
+            ]
+    for dest in [DATA, folder] if folder else [DATA]:
+        put(dest / "Review.md", "\n".join(text) + "\n")
+        put(
+            dest / "Review.json",
+            dict(
+                fps=60,
+                style=manual["text"],
+                preferences=rules,
+                clips=[
+                    {
+                        **{k: v for k, v in c.items() if k != "peaks"},
+                        "path": str(LIB / c["id"] / c["original"]),
+                    }
+                    for c in clips
+                ],
+            ),
+        )
+
+
+def update(doc, data):
+    for key in ("notes", "edits"):
+        items = data[key]
+        if not isinstance(items, list) or len(items) > (500 if key == "notes" else 80):
+            raise ValueError("Too many entries.")
+        for x in items:
+            if (
+                not all(type(x[k]) is int for k in ("a", "b"))
+                or not 0 <= x["a"] <= x["b"] < doc["frames"]
+            ):
+                raise ValueError("Invalid time range.")
+            if key == "edits":
+                if x["kind"] not in ("mute", "cut"):
+                    raise ValueError("Unknown edit.")
+            else:
+                r = x["rect"]
+                if r is not None and (
+                    not isinstance(r, list)
+                    or len(r) != 4
+                    or not all(isinstance(i, (float, int)) and 0 <= i <= 1 for i in r)
+                ):
+                    raise ValueError("Bad selection.")
+                if not isinstance(x["text"], str) or len(x["text"]) > 12000:
+                    raise ValueError("Check note length.")
+                for k in ["id", "tag", "done", "remember"]:
+                    x[k]
+        doc[key] = items
+    if data["layout"] not in ("fit", "fill"):
+        raise ValueError("Unknown layout.")
+    doc.update(
+        layout=data["layout"],
+        pan=max(0, min(100, float(data["pan"]))),
+        version=doc["version"] + 1,
+    )
+
+
+def keep(doc):
+    a = 0
+    seg = []
+    for e in sorted(doc["edits"], key=lambda x: x["a"]):
+        if e["kind"] == "cut":
+            if e["a"] > a:
+                seg.append((a, e["a"]))
+            a = max(a, e["b"] + 1)
+    if a < doc["frames"]:
+        seg.append((a, doc["frames"]))
+    return seg
+
+
+lock = threading.RLock()
+pool = ThreadPoolExecutor(max_workers=2)
+jobs = {}
+
+
+def job(target, *args):
+    key = uuid.uuid4().hex
+    j = jobs[key] = dict(progress=0, status="busy")
+
+    def work():
+        try:
+            result = target(j, *args)
+            j.update(status="done", progress=100, result=result)
+        except Exception as exc:
+            logging.exception("Job failed")
+            j.update(status="failed", error=str(exc))
+
+    pool.submit(work)
+    return {"job": key}
+
+
+def export(j, doc):
+    spans = keep(doc)
+    if not spans:
+        raise ValueError("The whole clip is cut.")
+    length = sum(b - a for a, b in spans)
+    name = (
+        re.sub(r"[^\w .-]", "", doc["title"])[:60].strip()
+        + " - "
+        + stamp()
+        + " - 1080p60.mp4"
+    )
+    temp = OUT / (uuid.uuid4().hex + ".partial.mp4")
+    audio = bool(doc["audio"])
+    cmd = [
+        FF,
+        "-nostdin",
+        "-v",
+        "error",
+        "-y",
+        "-progress",
+        "pipe:1",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-i",
+        LIB / doc["id"] / doc["original"],
+    ]
+    # Keep approved video and AAC packets untouched for conforming clips.
+    if (
+        not doc["edits"]
+        and (doc["width"], doc["height"], doc["fps"], doc["codec"], doc["audio"])
+        == (1080, 1920, 60, "h264", "aac")
+        and doc["original"] == "source.mp4"
+    ):
+        cmd += ["-map", "0:v:0", "-map", "0:a:0", "-c", "copy"]
+    else:
+        pan = doc["pan"] / 100
+        zoom = f"scale=1080:1920:force_original_aspect_ratio=increase:force_divisible_by=2,crop=1080:1920:(iw-1080)*{pan}:(ih-1920)*{pan}"
+        if doc["layout"] == "fit":
+            zoom = "scale=1080:1920:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black"
+        fc = [
+            "[0:v:0]setpts=PTS-STARTPTS,fps=60,tpad=stop_mode=clone:stop_duration=0.1,trim=end_frame="
+            + str(doc["frames"])
+            + "[v0]"
+        ]
+        if audio:
+            af = (
+                "[0:a:0]aresample=48000,asetpts=PTS-STARTPTS,apad=whole_len="
+                + str(doc["frames"] * 800)
+                + ",asetnsamples=n=800:p=1"
+            )
+            for e in doc["edits"]:
+                if e["kind"] == "mute":
+                    af += f",volume=0:enable='between(n,{e['a']},{e['b']})'"
+            fc.append(af + "[a0]")
+        # One video pass. Audio runs in sample-accurate segments.
+        expr = "+".join(f"between(n,{a},{b - 1})" for a, b in spans)
+        fc.append(
+            f"[v0]select='{expr}',setpts=N/(60*TB),{zoom},setsar=1,format=yuv420p[vid]"
+        )
+        if audio:
+            fc.append(
+                "[a0]asplit="
+                + str(len(spans))
+                + "".join(f"[s{i}]" for i in range(len(spans)))
+            )
+            for i, (a, b) in enumerate(spans):
+                fc.append(
+                    f"[s{i}]atrim=start_sample={a * 800}:end_sample={b * 800},asetpts=PTS-STARTPTS[r{i}]"
+                )
+            fc.append(
+                "".join(f"[r{i}]" for i in range(len(spans)))
+                + f"concat=n={len(spans)}:v=0:a=1[aud]"
+            )
+        cmd += [
+            "-filter_complex",
+            ";".join(fc),
+            "-map",
+            "[vid]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "16",
+            "-threads",
+            "8",
+            "-r",
+            "60",
+            "-g",
+            "120",
+        ]
+        if audio:
+            cmd += ["-map", "[aud]", "-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
+    try:
+        with tempfile.TemporaryFile() as err:
+            with sp.Popen(
+                cmd + ["-movflags", "+faststart", temp],
+                stdout=sp.PIPE,
+                stderr=err,
+                **silent,
+            ) as p:
+                for raw in p.stdout:
+                    if (
+                        raw.startswith(b"out_time_us=")
+                        and raw.split(b"=")[1].strip().isdigit()
+                    ):
+                        j["progress"] = min(
+                            99, int(int(raw.split(b"=")[1]) * 60 / length / 10000)
+                        )
+                if p.wait():
+                    err.seek(0)
+                    raise ValueError(err.read().decode(errors="replace")[-480:])
+        info = probe(temp)
+        if (
+            (info["width"], info["height"], info["fps"]) != (1080, 1920, 60)
+            or abs(info["frames"] - length) > 1
+            or (audio and not info["audio"])
+        ):
+            raise ValueError("Export verification failed.")
+        temp.rename(OUT / name)
+        return name
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def add_file(j, d, title, original):
+    try:
+        c = prepare(d, title, original)
+    except Exception:
+        shutil.rmtree(d, ignore_errors=True)
+        raise
+    with lock:
+        snapshot()
+    return c
+
+
+app = Flask(__name__, static_folder=None)
+last_visit = time.monotonic()
+
+
+@app.before_request
+def local():
+    global last_visit
+    if request.host != HOST or request.remote_addr != "127.0.0.1":
+        abort(403)
+    if (
+        request.headers.get("Origin", URL) != URL
+        or request.headers.get("Sec-Fetch-Site") == "cross-site"
+    ):
+        abort(403)
+    if request.method == "POST" and request.headers.get("X-Cutnote") != "local":
+        abort(403)
+    last_visit = time.monotonic()
+
+
+@app.after_request
+def headers(r):
+    r.headers["X-Frame-Options"] = "DENY"
+    r.headers["Cache-Control"] = "no-cache"
+    r.headers["Content-Security-Policy"] = (
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; img-src 'self' data: blob:; frame-ancestors 'none'; object-src 'none'"
+    )
+    return r
+
+
+@app.errorhandler(Exception)
+def error(e):
+    if not isinstance(e, (HTTPException, ValueError)):
+        logging.exception("Request failed")
+    return jsonify(error=str(e)), e.code if isinstance(e, HTTPException) else 400
+
+
+@app.get("/")
+def home():
+    return send_file(APP / "ui/index.html")
+
+
+@app.get("/ui/<name>")
+def asset(name):
+    return send_from_directory(APP / "ui", name)
+
+
+@app.get("/api/alive")
+def alive():
+    return "cutnote-v1"
+
+
+@app.get("/api/library")
+def library():
+    with lock:
+        return dict(
+            clips=docs(),
+            voice=dictation_ready(),
+            style=get(DATA / "style.json", {"text": ""})["text"],
+            root=str(DATA),
+            exports=sorted(
+                [p.name for p in OUT.glob("*1080p60.mp4")],
+                key=lambda name: (OUT / name).stat().st_mtime,
+                reverse=True,
+            ),
+        )
+
+
+@app.get("/media/<id>/<kind>")
+def media(id, kind):
+    d = locate(id)
+    return send_file(
+        d
+        / {
+            "movie": get(d / "clip.json")["playback"],
+            "poster": "poster.jpg",
+            "strip": "strip.jpg",
+        }[kind],
+        conditional=True,
+    )
+
+
+@app.post("/api/import")
+def upload():
+    name = Path(request.args["name"])
+    if name.suffix.lower() not in {".mp4", ".m4v", ".mkv", ".mov", ".webm", ".avi"}:
+        raise ValueError("Choose MP4, MOV, MKV, AVI or WebM.")
+    if (
+        not request.content_length
+        or request.content_length + 400000000 > shutil.disk_usage(LIB).free
+    ):
+        raise ValueError("Insufficient free space for local copy.")
+    d = LIB / uuid.uuid4().hex
+    d.mkdir()
+    path = d / ("source" + name.suffix.lower())
+    try:
+        with path.open("wb") as f:
+            shutil.copyfileobj(request.stream, f, 1024 * 1024)
+    except Exception:
+        shutil.rmtree(d, ignore_errors=True)
+        raise
+    return job(add_file, d, name.stem[:128], path)
+
+
+@app.post("/api/save/<id>")
+def save(id):
+    with lock:
+        p = locate(id) / "clip.json"
+        doc = get(p)
+        if doc["version"] != request.json["version"]:
+            return jsonify(
+                error="This clip changed in another window. Reload before editing."
+            ), 409
+        update(doc, request.json)
+        if not keep(doc):
+            raise ValueError("Leave at least one frame.")
+        put(p, doc)
+        snapshot()
+        return dict(version=doc["version"])
+
+
+@app.post("/api/style")
+def style():
+    with lock:
+        put(DATA / "style.json", dict(text=str(request.json["text"])[:32000]))
+        snapshot()
+    return {}
+
+
+@app.post("/api/round")
+def round_notes():
+    with lock:
+        folder = ROUNDS / stamp()
+        folder.mkdir()
+        snapshot(folder)
+        return {"path": str(folder / "Review.md")}
+
+
+@app.post("/api/voice")
+def voice():
+    if not dictation_ready():
+        raise ValueError("Run run.py --voice and restart to enable dictation.")
+    if not request.content_length or request.content_length > 12 * 1024 * 1024:
+        raise ValueError("Record a shorter note.")
+    with tempfile.TemporaryDirectory(dir=DATA) as t:
+        wav = Path(t) / "dictation.wav"
+        run(
+            [
+                FF,
+                "-v",
+                "error",
+                "-protocol_whitelist",
+                "pipe",
+                "-i",
+                "pipe:0",
+                "-t",
+                "125",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                wav,
+            ],
+            request.data,
+        )
+        from pywhispercpp.model import Model
+
+        model = Model(
+            str(MODEL),
+            language="en",
+            n_threads=min(5, os.cpu_count() or 1),
+            print_progress=False,
+            print_realtime=False,
+        )
+        txt = " ".join(
+            segment.text.strip() for segment in model.transcribe(str(wav))
+        ).strip()
+        return dict(text=txt)
+
+
+@app.post("/api/export/<id>")
+def do_export(id):
+    return job(export, get(locate(id) / "clip.json"))
+
+
+@app.get("/api/job/<key>")
+def status(key):
+    return jobs[key]
+
+
+@app.get("/output/<name>")
+def output(name):
+    return send_from_directory(OUT, name, as_attachment=True)
+
+
+@app.post("/api/folder/<what>")
+def folder(what):
+    path = str(dict(rounds=ROUNDS, library=LIB, exports=OUT, root=DATA)[what])
+    if os.name == "nt":
+        os.startfile(path)
+    else:
+        sp.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+    return {}
+
+
+def show():
+    webbrowser.open(URL)
+
+
+def main():
+    logging.basicConfig(filename=DATA / "cutnote.log", level=logging.WARNING)
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    if "--check" in sys.argv:
+        for cmd in (FF, FP):
+            print(run([cmd, "-version"]).decode(errors="replace").splitlines()[0])
+        if b"libx264 " not in run([FF, "-hide_banner", "-encoders"]):
+            raise ValueError("FFmpeg requires libx264.")
+        if dictation_ready():
+            from pywhispercpp.model import Model
+
+            Model(str(MODEL), language="en")
+        print("Ready. Local dictation:", "enabled" if dictation_ready() else "optional")
+        return
+    launch = "--serve" not in sys.argv
+    if launch:
+        try:
+            if (
+                urllib.request.urlopen(URL + "/api/alive", timeout=1).read()
+                == b"cutnote-v1"
+            ):
+                show()
+                return
+        except OSError:
+            pass
+    server = make_server("127.0.0.1", PORT, app, threaded=True)
+    print(f"Cutnote is running at {URL} (Ctrl+C to stop)", flush=True)
+    print(f"Workspace: {DATA}", flush=True)
+    snapshot()
+    if launch:
+        show()
+
+    def idle_exit():
+        while True:
+            time.sleep(60)
+            if time.monotonic() - last_visit > 900 and not any(
+                j["status"] == "busy" for j in list(jobs.values())
+            ):
+                server.shutdown()
+                return
+
+    if launch:
+        threading.Thread(target=idle_exit, daemon=True).start()
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except Exception as exc:
+        logging.exception("Startup failed")
+        sys.exit(f"Cutnote could not start. {exc}")

@@ -1,0 +1,63 @@
+# Cutnote
+
+**Open-source video review for Shorts, Reels and TikTok.** Pause on a frame, draw a box around what needs changing and leave a note. Save the entire round as one prompt with exact timing and coordinates for a local editing agent.
+
+[Download ZIP](https://github.com/MarkwRowe/cutnote/archive/refs/heads/main.zip) · [Agent setup](AGENTS.md) · [MIT license](LICENSE)
+
+![Cutnote showing three review notes, a marked sailboat and the waveform timeline](docs/workspace.png)
+
+## Ask an agent to install it
+
+Paste this into Claude Code or another agent with local terminal access.
+
+> Set up https://github.com/MarkwRowe/cutnote on this computer. Follow AGENTS.md, run the installation check and tests, then open Cutnote for me. Keep my videos local.
+
+Add “Enable local English dictation” to include voice notes. A chat assistant without file and terminal access can explain the steps but cannot install the app for you.
+
+## Run it yourself
+
+Install [Python 3.12](https://www.python.org/downloads/) with pip and venv. Download and extract the ZIP into a writable folder, or run `git clone https://github.com/MarkwRowe/cutnote.git` and `cd cutnote`.
+
+| System | Start the app | Include voice notes |
+| --- | --- | --- |
+| Windows | Double-click **Cutnote.cmd** | `py -3 run.py --voice` |
+| macOS or Linux | `python3 run.py` | `python3 run.py --voice` |
+
+Run commands from the extracted folder. If Windows has `python` instead of `py`, use `python run.py`. The launcher creates a private `.venv` and installs dependencies on first use. It uses FFmpeg and FFprobe from PATH when available, otherwise it tries a prebuilt wheel. Internet access is needed for setup. No API key, account or GPU is required.
+
+Open [127.0.0.1:47892](http://127.0.0.1:47892/) in a desktop browser with H.264 support if it doesn't open automatically. Keep the terminal open. Press **Ctrl+C** there to stop the server. Normal launches also stop after about 15 minutes with no open page or active job.
+
+## Review a clip
+
+1. **Import** a video or drop it on the player. Choose **Fill** to crop or **Fit** to keep the full image. Set the framing before marking areas.
+2. **Find the moment.** Space plays or pauses. Use the arrows to step one timeline frame, Shift + arrow for one second, or scroll on the timeline. Click the timecode to enter seconds or `MM:SS.FF`. At 60 fps, `00:04.30` is 4.5 seconds.
+3. **Point to a change.** Draw a box on the paused video or press **N** for the whole picture. Drag the timeline to select a range. Drawing pins the current frame. Click **Use range** to bring back a qualifying selection. Esc clears the selection.
+4. **Write or dictate** your note. Press **Ctrl + Enter** to save it. Select **Remember style** for reusable preferences. Resolving a note keeps its saved preference until you uncheck it.
+5. **Save round → Copy prompt** collects the library into a single request. Paste it into a local editing agent to ask for a revised preview. The agent needs access to the referenced files. Cutnote sends nothing automatically.
+
+| Select a range and leave feedback | Check the output before exporting |
+| --- | --- |
+| [![Timeline range with a caption note](docs/range.png)](docs/range.png) | [![Portrait export settings](docs/export.png)](docs/export.png) |
+
+## What gets exported?
+
+**Cut** and **Mute** apply to the selected range. **Export → Export MP4** writes a new 1080 × 1920, 60 fps H.264 video with AAC when the clip has audio. Low frame rates use repeated frames. Your original is preserved. Notes, boxes, guides, playback speed and the preview speaker switch stay out of the export. Creative requests like new captions and zooms need a separate editing pass.
+
+## Local files and privacy
+
+By default the app saves data under `.cutnote` in your home folder. Use **Editing style → Open workspace** to find it. Set `CUTNOTE_ROOT` before launching for a separate library. Use one server per workspace.
+
+- `Library/` holds imported copies, previews and per-clip state. Allow space for a copy, a possible playback conversion and your export.
+- `Review.md` and `Review.json` describe the current library. **Save round** freezes those files under `Rounds/`. Each round includes **all clips, resolved notes and absolute paths**. Check the contents before sharing. A round references the media on your computer.
+- `Editing style.md` is regenerated from saved preferences. Submitted notes live on disk and unsaved drafts live in that browser profile.
+- `Exports/` contains videos. Optional dictation runs locally with a 60 MB English model. Temporary dictation audio is removed after processing.
+
+Cutnote is for a single user on a trusted computer. Only import trusted media. Keep the server on loopback and avoid port forwarding.
+
+## Setup checks
+
+Run `python3 run.py --check` to check dependencies or `python3 run.py --test` to exercise a complete synthetic edit. On Windows substitute `py -3` for `python3`. If a prebuilt media wheel is unavailable or fails, install [FFmpeg](https://ffmpeg.org/download.html) with FFprobe and libx264 on PATH. On Debian or Ubuntu, install `python3-venv` if venv is missing. See [AGENTS.md](AGENTS.md) for port conflicts, voice setup and the handoff format.
+
+## License
+
+Cutnote is [MIT licensed](LICENSE). The bundled [Manrope font](ui/Manrope-LICENSE.txt) and [Lucide icons](ui/Lucide-LICENSE.txt) retain their own licenses. FFmpeg, Python packages and the [optional Whisper model](https://huggingface.co/ggerganov/whisper.cpp) are installed separately. See [third-party notices](NOTICE.md).
