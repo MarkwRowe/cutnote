@@ -75,6 +75,70 @@ class ReviewTests(unittest.TestCase):
             self.client.post("/api/round", base_url=app.URL).status_code, 403
         )
 
+    def test_reference_round(self):
+        from io import BytesIO
+
+        from PIL import Image
+
+        clip = self.sample()
+        cid = clip["id"]
+        payload = BytesIO()
+        Image.new("RGBA", (48, 32), (16, 125, 95, 100)).save(payload, "PNG")
+        data = payload.getvalue()
+        link = self.post(f"images/{cid}?name=sample.png", data=data)
+        self.assertEqual(link.status_code, 200, link.data)
+        image = link.json
+        self.assertEqual(image["role"], "reference")
+        url = f"/images/{cid}/{image['file']}"
+        with self.client.get(url, base_url=app.URL) as response:
+            self.assertEqual(response.data, data)
+        with self.client.get(url + "?thumb", base_url=app.URL) as thumb:
+            self.assertEqual(thumb.mimetype, "image/png")
+        clip["notes"] = [
+            dict(
+                id="region", a=6, b=31, frame=14, text="Pop up here",
+                rect=[0.2, 0.1, 0.35, 0.6], images=[dict(image, role="insert")],
+                tag="Graphics", done=False, remember=False,
+            ),
+            dict(
+                id="still", a=44, b=44, frame=44, text="", rect=None,
+                images=[image], tag="General", done=False, remember=False,
+            ),
+        ]
+        result = self.post("save/" + cid, json=clip)
+        self.assertEqual(result.status_code, 200, result.data)
+        clip["version"] = result.json["version"]
+        review = Path(self.post("round", json={}).json["path"])
+        meta = json.loads(review.with_suffix(".json").read_text("utf8"))
+        first, second = next(x for x in meta["clips"] if x["id"] == cid)["notes"]
+        self.assertEqual(first["frame"], 14)
+        self.assertEqual(first["rect"], clip["notes"][0]["rect"])
+        self.assertEqual(second["images"][0]["role"], "reference")
+        ref = first["images"][0]
+        self.assertEqual(ref["role"], "insert")
+        frozen = review.parent / ref["relativePath"]
+        self.assertEqual(str(frozen), ref["path"])
+        self.assertIn(f"[Use in video 1]({ref['relativePath']})", review.read_text("utf8"))
+        self.assertIn("[Visual reference 1]", review.read_text("utf8"))
+        self.assertIn(f"Library/{cid}/References/", (app.DATA / "Review.md").read_text("utf8"))
+        clip["notes"] = []
+        self.assertEqual(self.post("save/" + cid, json=clip).status_code, 200)
+        (app.LIB / cid / "References" / image["file"]).unlink()
+        self.assertEqual(frozen.read_bytes(), data)
+
+    def test_invalid_images(self):
+        clip = self.sample()
+        cid = clip["id"]
+        self.assertEqual(self.post("images/" + cid, data=b"bad image").status_code, 400)
+        for value in ("../clip.json", "0" * 64 + ".png"):
+            clip["notes"] = [dict(
+                id="bad", a=0, b=0, frame=0, rect=None, text="bad", tag="General",
+                done=False, remember=False, images=[dict(file=value, role="reference")],
+            )]
+            self.assertEqual(self.post("save/" + cid, json=clip).status_code, 400)
+        self.assertEqual(self.post("images/missing", data=b"image").status_code, 404)
+
+
     def test_review(self):
         clip = self.sample()
         self.assertEqual(clip["aspect"], "16:9")

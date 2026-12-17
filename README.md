@@ -1,6 +1,6 @@
 # Cutnote
 
-**Open-source video review for long-form videos, Shorts, Reels and TikTok.** Pause on a frame, draw a box around what needs changing and leave a note. Save the entire round as one prompt with exact timing and coordinates for a local editing agent.
+**Open-source video review for long-form videos, Shorts, Reels and TikTok.** Pause on a frame, draw a box around what needs changing and leave a note with an optional image. Save the entire round as one prompt with exact timing and coordinates for a local editing agent.
 
 [Download ZIP](https://github.com/MarkwRowe/cutnote/archive/refs/heads/main.zip) · [Agent setup](AGENTS.md) · [MIT license](LICENSE)
 
@@ -40,6 +40,17 @@ Open [127.0.0.1:47892](http://127.0.0.1:47892/) in a desktop browser with H.264 
 | Select a range and leave feedback | Check the output before exporting |
 | --- | --- |
 | [![Timeline range with a caption note](docs/range.png)](docs/range.png) | [![Portrait export settings](docs/export.png)](docs/export.png) |
+
+## Add images to a note
+
+Pause at a frame, select a time range or draw a box. Click **Add image**, drop a picture into Cutnote, or paste with **Ctrl+V** or **⌘V**. You can also attach the image first and then draw the box. If you drew inside a selected time range, click **Use range** to keep both the box and the range.
+
+- **Reference** shows the editor what you mean. For example, attach a screenshot of a highlight and write “Match this glow around the sword.”
+- **Use in video** tells the editor to use the actual picture. The first such image previews inside the box while paused. Add any timing or animation instructions, then save the note. The editor applies the request in the next pass. Cutnote’s direct MP4 export leaves note images out.
+
+Click a thumbnail for a larger view. Use the pencil to change an attachment or remove it with **×**. You can save an image without text. Each note accepts up to eight still PNG, JPEG or WebP images, up to 12 MiB and 25 megapixels each.
+
+Images are copied locally when attached, including in drafts. Removing an attachment unlinks it from the note. The file stays in the clip’s **References** folder. **Save round** copies the original files used in that round into its own **References** folder, so later changes leave earlier rounds intact. Check image contents and metadata before sharing.
 
 ## What gets exported?
 

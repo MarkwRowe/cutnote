@@ -137,7 +137,7 @@ async function flush() {
   if (failed) throw Error(failed);
 }
 window.onbeforeunload = (e) => {
-  if (saving || failed || busy || voice) {
+  if (saving || failed || busy || voice || attaching) {
     e.preventDefault();
     e.returnValue = "";
   }
@@ -169,12 +169,191 @@ function clips() {
   );
   $("exCount").textContent = lib.exports.length;
 }
+// Store only small descriptors in drafts. The original bytes stay in the clip library.
+let images = [],
+  attaching = false;
+const hasContent = () =>
+  !!($("text").value.trim() || images.length || attaching);
+const imageURL = (image) =>
+  "/images/" + c.id + "/" + encodeURIComponent(image.file);
+const purpose = (image) =>
+  image.role === "insert" ? "Use in video" : "Reference";
+const isImage = (file) =>
+  file.type.startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(file.name);
+function imageRow(image, i, editable) {
+  const name = esc(image.name);
+  const thumb =
+    '<button class="thumb" data-image="' +
+    i +
+    '" title="View ' +
+    name +
+    '"><img loading="lazy" src="' +
+    imageURL(image) +
+    '?thumb" alt="' +
+    name +
+    '"></button>';
+  const controls = editable
+    ? '<select aria-label="Purpose for ' +
+      name +
+      '" data-purpose="' +
+      i +
+      '">' +
+      '<option value="reference">Reference</option><option value="insert"' +
+      (image.role === "insert" ? " selected" : "") +
+      ">Use in video</option></select>" +
+      '<button title="Remove ' +
+      name +
+      '" aria-label="Remove ' +
+      name +
+      '" data-remove="' +
+      i +
+      '">' +
+      icon("x") +
+      "</button>"
+    : '<span class="purpose">' + purpose(image) + "</span>";
+  return (
+    '<div class="imageRow">' +
+    thumb +
+    '<span class="imageName" title="' +
+    name +
+    '">' +
+    name +
+    "</span>" +
+    controls +
+    "</div>"
+  );
+}
+function showImage(image) {
+  modal(
+    purpose(image),
+    '<img id="fullImage" alt="' +
+      esc(image.name) +
+      '" src="' +
+      imageURL(image) +
+      '"><p>' +
+      esc(image.name) +
+      "</p>",
+  );
+}
+function showAttachments() {
+  $("attachments").innerHTML = images
+    .map((image, i) => imageRow(image, i, true))
+    .join("");
+  $("attach").disabled = attaching || images.length >= 8;
+  $("imageHint").textContent = attaching
+    ? "Attaching…"
+    : images.length
+      ? images.length + " / 8"
+      : "or paste / drop";
+  $("imageGuide").hidden = !images.some((x) => x.role === "insert");
+}
+$("attachments").onclick = (e) => {
+  const button = e.target.closest("button");
+  if (!button || attaching) return;
+  const { image, remove } = button.dataset;
+  if (image !== undefined) return showImage(images[image]);
+  if (remove !== undefined) {
+    images.splice(Number(remove), 1);
+    if (!hasContent() && !rect && !r && !editing) anchor = null;
+    showAttachments();
+    draft();
+    selection();
+  }
+};
+$("attachments").onchange = (e) => {
+  images[e.target.dataset.purpose].role = e.target.value;
+  $("imageGuide").hidden = !images.some((x) => x.role === "insert");
+  draft();
+  display();
+};
+function previewIn(box, items) {
+  const image = items?.find((x) => x.role === "insert");
+  const old = box.querySelector("img");
+  if (!image || !v.paused) {
+    old?.remove();
+    return;
+  }
+  const src = imageURL(image);
+  if (old?.getAttribute("src") === src) return;
+  const img = document.createElement("img");
+  img.alt = image.name;
+  img.src = src;
+  box.replaceChildren(img);
+}
+function pauseForImage() {
+  if (!v.paused) {
+    v.pause();
+    seek(Math.floor(v.currentTime * 60 + 0.001));
+  }
+}
+async function attachImages(files) {
+  if (!files.length || $("modal").open) return;
+  if (!c) return toast("Choose a video before adding images.");
+  if (busy || attaching) return toast("Finish the current action first.");
+  if (files.length + images.length > 8)
+    return toast("Attach up to eight images per note.");
+  if (files.some((file) => file.size > 12 * 1024 * 1024))
+    return toast("Choose images up to 12 MB each.");
+  pauseForImage();
+  if (!rect && !editing && !hasContent()) anchor = r ? clamp(f, r.a, r.b) : f;
+  anchor ??= r?.a ?? f;
+  attaching = true;
+  showAttachments();
+  compose();
+  try {
+    for (const file of files) {
+      const image = await api(
+        "images/" +
+          c.id +
+          "?name=" +
+          encodeURIComponent(file.name || "Pasted image"),
+        file,
+      );
+      images.push(image);
+      draft();
+    }
+  } catch (e) {
+    error(e);
+  } finally {
+    attaching = false;
+    if (!hasContent() && !r && !rect && !editing) anchor = null;
+    showAttachments();
+    selection();
+    draft();
+    $("saveNote").scrollIntoView({ block: "nearest" });
+  }
+}
+on("attach", () => {
+  pauseForImage();
+  $("imageFile").click();
+});
+$("imageFile").onchange = () => {
+  const files = Array.from($("imageFile").files);
+  $("imageFile").value = "";
+  attachImages(files);
+};
+window.addEventListener("paste", (event) => {
+  if (
+    $("modal").open ||
+    !c ||
+    (event.target !== $("text") &&
+      event.target.matches?.("input, textarea, [contenteditable=true]"))
+  )
+    return;
+  const files = Array.from(event.clipboardData?.files || []).filter(isImage);
+  if (files.length) {
+    event.preventDefault();
+    attachImages(files);
+  }
+});
+
 function draft() {
   if (!c) return;
-  if ($("text").value.trim() || editing || rect) {
+  if (hasContent() || editing || rect) {
     localStorage.setItem(
       draftKey(),
       JSON.stringify({
+        images,
         text: $("text").value,
         tag: $("tag").value,
         remember: $("remember").checked,
@@ -188,6 +367,8 @@ function draft() {
   } else localStorage.removeItem(draftKey());
 }
 function clear() {
+  images = [];
+  showAttachments();
   $("text").value = "";
   $("tag").selectedIndex = 0;
   $("remember").checked = false;
@@ -198,7 +379,9 @@ function clear() {
 }
 function restore() {
   const d = JSON.parse(localStorage.getItem(draftKey()) || "{}");
-  if (d.text || d.rect || d.editing) {
+  images = d.images ?? [];
+  showAttachments();
+  if (d.text || d.rect || d.editing || images.length) {
     $("text").value = d.text;
     $("tag").value = d.tag;
     $("remember").checked = d.remember;
@@ -221,7 +404,8 @@ function restore() {
 }
 async function select(x) {
   if (!lib) return;
-  if (voice || busy) return toast("Finish the current action first.");
+  if (voice || busy || attaching)
+    return toast("Finish the current action first.");
   if (c) {
     v.pause();
     draft();
@@ -376,7 +560,7 @@ function selection() {
   $("reuseRange").hidden = !(rect && !r && previousRange);
   if (previousRange)
     $("reuseRange").title = "Apply this area to " + span(previousRange);
-  $("saveNote").disabled = voice || !$("text").value.trim();
+  $("saveNote").disabled = voice || attaching || !hasContent();
   display();
 }
 let lastMark = "",
@@ -388,6 +572,7 @@ function display() {
   $("head").style.left = pos(f);
   const at = r ? span(r) : tc(anchor ?? f);
   $("selection").hidden = !rect || (r ? f < r.a || f > r.b : anchor !== f);
+  previewIn($("selection"), rect ? images : []);
   if (at !== lastAt) {
     lastAt = at;
     label("at", "clock-3", at);
@@ -405,7 +590,7 @@ function display() {
           (n) => n.rect && n.a <= f && f <= n.b && (!n.done || n.id === active),
         )
       : [];
-  const key = JSON.stringify(marks);
+  const key = JSON.stringify([active, marks]);
   if (key !== lastMark) {
     lastMark = key;
     $("marks").replaceChildren();
@@ -413,6 +598,7 @@ function display() {
       const el = document.createElement("div");
       el.className = "box";
       showRect(el, n.rect);
+      if (active === n.id) previewIn(el, n.images);
       $("marks").append(el);
     });
   }
@@ -603,8 +789,7 @@ function range(a, b) {
   previousRange = markIn = null;
   r = a == null ? null : { a: Math.min(a, b), b: Math.max(a, b) };
   if (r) anchor = rect ? clamp(anchor ?? f, r.a, r.b) : r.a;
-  else if (!rect && !editing && !voice && !$("text").value.trim())
-    anchor = null;
+  else if (!rect && !editing && !voice && !hasContent()) anchor = null;
   else anchor = rect ? (anchor ?? f) : f;
   selection();
   draft();
@@ -614,7 +799,7 @@ function deselect() {
   if (r && rect && anchor >= r.a && anchor <= r.b && r.a !== r.b)
     previousRange = r;
   r = markIn = null;
-  if (!rect) anchor = editing || voice || $("text").value.trim() ? f : null;
+  if (!rect) anchor = editing || voice || hasContent() ? f : null;
   selection();
   draft();
 }
@@ -772,7 +957,7 @@ screenEl.onpointercancel = () => {
 };
 on("area", () => {
   rect = previousRange = null;
-  if (!r && !$("text").value.trim()) anchor = null;
+  if (!r && !hasContent()) anchor = null;
   selection();
   draft();
 });
@@ -797,14 +982,18 @@ $("text").oninput = () => {
   selection();
 };
 $("text").onblur = () => {
-  if (!r && !rect && !editing && !$("text").value.trim() && !voice) {
+  if (!r && !rect && !editing && !hasContent() && !voice) {
     anchor = null;
     display();
   }
 };
 $("tag").onchange = $("remember").onchange = draft;
 on("clear", () => {
-  if (!voice && (!$("text").value.trim() || confirm("Discard this draft?"))) {
+  if (
+    !voice &&
+    !attaching &&
+    (!hasContent() || confirm("Discard this draft?"))
+  ) {
     clear();
     renderNotes();
   }
@@ -813,7 +1002,7 @@ function prefs() {
   return [
     ...new Set(
       lib.clips.flatMap((x) =>
-        x.notes.filter((n) => n.remember).map((n) => n.text),
+        x.notes.filter((n) => n.remember && n.text.trim()).map((n) => n.text),
       ),
     ),
   ];
@@ -870,9 +1059,12 @@ function renderNotes() {
           ) +
           btn("edit", "pencil", "Edit") +
           btn("delete", "trash-2", "Delete") +
-          "</div><p>" +
-          esc(n.text) +
-          '</p><div class="meta">#' +
+          "</div>" +
+          (n.text ? "<p>" + esc(n.text) + "</p>" : "") +
+          (n.images ?? [])
+            .map((image, i) => imageRow(image, i, false))
+            .join("") +
+          '<div class="meta">#' +
           (list.indexOf(n) + 1) +
           " · " +
           esc(n.tag) +
@@ -896,6 +1088,9 @@ function renderNotes() {
       if (e.key === "Enter" && e.target === el) visit(n);
     };
     el.onclick = (e) => {
+      const image = e.target.closest("[data-image]")?.dataset.image;
+      if (image !== undefined) return showImage(n.images[image]);
+      if (attaching) return;
       const act = e.target.closest("button")?.dataset.act;
       if (!act || act === "edit") return visit(n, act === "edit");
       if (voice) return;
@@ -919,21 +1114,24 @@ function renderNotes() {
   display();
 }
 function visit(n, edit = false) {
-  if (voice) return;
+  if (voice || attaching) return;
   if (
     edit &&
-    $("text").value.trim() &&
+    hasContent() &&
     editing !== n.id &&
     !confirm("Replace your draft?")
   )
     return;
-  if (edit || (!$("text").value.trim() && !editing)) {
+  if (edit && editing === n.id) return compose();
+  if (edit || (!hasContent() && !editing)) {
     clear();
     r = n.b > n.a ? { a: n.a, b: n.b } : null;
     if (edit) {
       anchor = n.frame ?? n.a;
       rect = n.rect;
       editing = n.id;
+      images = structuredClone(n.images ?? []);
+      showAttachments();
       $("text").value = n.text;
       $("tag").value = n.tag;
       $("remember").checked = n.remember;
@@ -960,7 +1158,7 @@ document.querySelectorAll("[data-filter]").forEach(
 );
 on("saveNote", async () => {
   const text = $("text").value.trim();
-  if (!c || !text || voice) return;
+  if (!c || !hasContent() || voice || attaching) return;
   const a = r?.a ?? anchor ?? f,
     id = editing || crypto.randomUUID(),
     old = c.notes.find((n) => n.id === id);
@@ -968,7 +1166,8 @@ on("saveNote", async () => {
     id,
     a,
     b: r?.b ?? a,
-    frame: rect ? clamp(anchor ?? f, a, r?.b ?? a) : a,
+    frame: rect || images.length ? clamp(anchor ?? f, a, r?.b ?? a) : a,
+    images,
     text,
     rect,
     done: old?.done || false,
@@ -1149,11 +1348,13 @@ on("style", () => {
 on("batch", async () => {
   try {
     if (!c) return;
+    if (attaching) return toast("Wait for the images to finish attaching.");
     if (voice) return toast("Finish dictation first.");
     await flush();
-    const drafts = lib.clips.filter((x) =>
-      JSON.parse(localStorage.getItem("draft:" + x.id) || "{}").text?.trim(),
-    );
+    const drafts = lib.clips.filter((x) => {
+      const d = JSON.parse(localStorage.getItem("draft:" + x.id) || "{}");
+      return d.text?.trim() || d.images?.length;
+    });
     if (drafts.length)
       return toast("Save or clear the draft in " + drafts[0].title + " first.");
     const count = lib.clips
@@ -1163,7 +1364,7 @@ on("batch", async () => {
     const prompt =
       "Apply the " +
       count +
-      " open notes and timeline edits from my Cutnote round in one pass. Follow the saved editing preferences and show me a preview before the final export. Use the adjacent Review.json for exact frames and areas.\n" +
+      " open notes and timeline edits from my Cutnote round in one pass. Follow the saved editing preferences and show me a preview before the final export. Use the adjacent Review.json for exact frames, areas and attached images. Follow each image’s role. Treat references as examples and use inserts in the video.\n" +
       path;
     modal(
       "Review round saved",
@@ -1171,7 +1372,7 @@ on("batch", async () => {
         count +
         " open notes across " +
         lib.clips.length +
-        ' clips. Paste this into a local editing agent to request the next pass. This round includes your whole library and local paths. Nothing is sent automatically.</p><textarea readonly class="style" rows="6" id="prompt"></textarea><div class="row"><button id="openRound">' +
+        ' clips. Paste this into a local editing agent to request the next pass. This round includes every clip’s notes, attached images and local paths. Nothing is sent automatically.</p><textarea readonly class="style" rows="6" id="prompt"></textarea><div class="row"><button id="openRound">' +
         icon("folder-open") +
         'Open rounds</button><span class="grow"></span><button class="primary" id="copy">' +
         icon("copy") +
@@ -1266,7 +1467,7 @@ on("export", () => {
   });
 });
 async function ingest(files) {
-  if (voice || busy || !files.length) return;
+  if (voice || busy || attaching || !files.length) return;
   try {
     await flush();
     for (const file of files) {
@@ -1294,7 +1495,14 @@ $("file").onchange = () => {
 window.ondragover = (e) => {
   if (e.dataTransfer.types.includes("Files")) {
     e.preventDefault();
-    if (!$("modal").open) $("drop").hidden = false;
+    if (!$("modal").open) {
+      $("drop").textContent = Array.from(e.dataTransfer.items).some((item) =>
+        item.type.startsWith("image/"),
+      )
+        ? "Drop images to attach to this note"
+        : "Drop footage to import";
+      $("drop").hidden = false;
+    }
   }
 };
 window.ondragleave = (e) => {
@@ -1303,7 +1511,13 @@ window.ondragleave = (e) => {
 window.ondrop = (e) => {
   e.preventDefault();
   $("drop").hidden = true;
-  if (!$("modal").open) ingest(Array.from(e.dataTransfer.files));
+  if ($("modal").open) return;
+  const files = Array.from(e.dataTransfer.files);
+  if (files.some(isImage)) {
+    if (!files.every(isImage))
+      return toast("Drop images and videos separately.");
+    attachImages(files);
+  } else ingest(files);
 };
 let rec;
 function voiceUI(state, text) {
@@ -1394,6 +1608,7 @@ on("keys", () =>
       ["Wheel / Alt + wheel", "Scrub / step by frame"],
       ["L", "Loop range or clip"],
       ["N", "Write a note"],
+      ["Ctrl / ⌘ + V", "Paste an image into a note"],
       ["Ctrl + Enter", "Save note"],
       ["M / F", "Toggle sound / focus view"],
       ["Ctrl + Z / Y", "Undo / redo timeline edit"],
@@ -1415,7 +1630,7 @@ window.addEventListener("keydown", (e) => {
   if (!c || $("modal").open || e.isComposing) return;
   const key = e.key.toLowerCase(),
     ctrl = e.ctrlKey || e.metaKey;
-  if (e.target === $("text") && ctrl && key === "enter") {
+  if ($("composer").contains(e.target) && ctrl && key === "enter") {
     e.preventDefault();
     $("saveNote").click();
     return;
@@ -1439,7 +1654,7 @@ window.addEventListener("keydown", (e) => {
   if (e.altKey) return;
   if (key === "escape") {
     page.remove("focus", "drawer", "mobileNotes");
-    if (!voice && !$("text").value.trim()) clear();
+    if (!voice && !hasContent()) clear();
     else toast("Use × in the note panel to discard your draft.");
     return;
   }

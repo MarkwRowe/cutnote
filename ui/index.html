@@ -205,6 +205,28 @@
             ><button id="clear" data-icon="x" title="Discard draft"></button>
           </div>
           <div class="input">
+            <div class="row imageBar">
+              <button
+                id="attach"
+                data-icon="image"
+                title="Attach a PNG, JPEG or WebP image"
+              >
+                Add image
+              </button>
+              <input
+                id="imageFile"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                hidden
+                multiple
+              />
+              <small id="imageHint" aria-live="polite">or paste / drop</small>
+            </div>
+            <div id="attachments"></div>
+            <small id="imageGuide" hidden
+              >Draw a box on the paused frame to preview the first insert. Your
+              editor applies it in the next pass.</small
+            >
             <textarea
               id="text"
               rows="3"

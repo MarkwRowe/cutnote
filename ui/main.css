@@ -1187,3 +1187,100 @@ body.hideRight {
     padding: 2px 4px;
   }
 }
+
+/* Image references stay in the note rail and the paused selection. */
+.imageBar {
+  justify-content: space-between;
+  margin: -3px 0 5px;
+}
+#attach {
+  padding: 4px 6px;
+  margin-left: -3px;
+  min-height: 27px;
+  font-size: 12px;
+  color: var(--mint);
+}
+#imageHint,
+#imageGuide,
+.purpose {
+  color: var(--dim);
+  font-size: 11px;
+}
+#imageGuide {
+  display: block;
+  margin-bottom: 6px;
+}
+#attachments {
+  max-height: 114px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.imageRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0 6px;
+  min-width: 0;
+}
+.imageRow .thumb,
+.imageRow .thumb img {
+  width: 46px;
+  height: 44px;
+  border-radius: 5px;
+}
+.imageRow .thumb {
+  flex: none;
+  padding: 0 !important;
+  background: var(--raised);
+  cursor: zoom-in;
+}
+.imageRow .thumb:hover {
+  outline: 1px solid var(--mint);
+}
+.imageRow .thumb img,
+#selection img,
+.box img {
+  object-fit: contain;
+  display: block;
+}
+.imageName {
+  flex: 1;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.imageRow select {
+  font-size: 11px;
+  border-color: var(--line);
+  color: var(--ink);
+  background: var(--panel);
+}
+.imageRow button[data-remove] {
+  padding: 3px;
+}
+#modal:has(#fullImage) {
+  width: min(1000px, 94vw);
+}
+#fullImage {
+  width: 100%;
+  max-height: 68vh;
+  object-fit: contain;
+  background: #101215;
+  border-radius: 8px;
+  display: block;
+}
+#selection img,
+.box img {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+@media (max-height: 805px) {
+  #attachments {
+    max-height: 58px;
+  }
+  #imageGuide {
+    line-height: 1.25;
+  }
+}

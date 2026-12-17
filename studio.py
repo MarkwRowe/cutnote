@@ -1,5 +1,7 @@
 """Cutnote. Single-user, loopback-only editor and review desk."""
 
+import hashlib
+import io
 import json
 import logging
 import os
@@ -19,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
+from PIL import Image, ImageOps
 from werkzeug.exceptions import HTTPException
 from werkzeug.serving import make_server
 
@@ -329,10 +332,67 @@ def docs():
     ]
 
 
+REFERENCE_LIMIT = 12 * 1024 * 1024
+IMAGE_FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}
+IMAGE_ROLES = {"reference": "Visual reference", "insert": "Use in video"}
+
+
+def reference_path(clip, name):
+    if not isinstance(name, str) or not re.fullmatch(
+        r"[a-f0-9]{64}\.(png|jpg|webp)", name
+    ):
+        raise ValueError("Invalid image reference.")
+    path = clip / "References" / name
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("Image is missing. Remove it or attach it again.")
+    return path
+
+
+def image_name(value):
+    filename = str(value).replace("\\", "/").split("/")[-1]
+    return " ".join(filename.split())[:120] or "Image"
+
+
+def validate_images(note, clip):
+    images = note.get("images", [])
+    if not isinstance(images, list) or len(images) > 8:
+        raise ValueError("Attach up to eight images per note.")
+    for i, image in enumerate(images):
+        if not isinstance(image, dict) or image.get("role") not in IMAGE_ROLES:
+            raise ValueError("Choose how to use this image.")
+        path = reference_path(clip, image.get("file"))
+        images[i] = dict(
+            file=path.name, name=image_name(image.get("name", "")), role=image["role"]
+        )
+
+
+def review_images(clips, folder):
+    # Work on the in-memory snapshot. Never trust a path supplied by the client.
+    for clip in clips:
+        for note in clip["notes"]:
+            for image in note.get("images", []):
+                source = LIB / clip["id"] / "References" / image["file"]
+                if folder:
+                    source = reference_path(LIB / clip["id"], image["file"])
+                    dest = folder / "References" / source.name
+                    if not dest.exists():
+                        dest.parent.mkdir(exist_ok=True)
+                        shutil.copyfile(source, dest)
+                    source = dest
+                image["path"] = str(source)
+                image["relativePath"] = source.relative_to(folder or DATA).as_posix()
+
+
 def snapshot(folder=None):
     clips = docs()
+    review_images(clips, folder)
     rules = list(
-        dict.fromkeys(n["text"] for c in clips for n in c["notes"] if n["remember"])
+        dict.fromkeys(
+            n["text"]
+            for c in clips
+            for n in c["notes"]
+            if n["remember"] and n["text"].strip()
+        )
     )
     manual = get(DATA / "style.json", {"text": ""})
     style = (
@@ -368,33 +428,37 @@ def snapshot(folder=None):
                 if not reg
                 else "x, y, width, height = " + ", ".join(f"{x:.1%}" for x in reg)
             )
-            if reg and n.get("frame", n["a"]) != n["a"]:
+            if n.get("frame", n["a"]) != n["a"]:
                 area += " · marked at " + tc(n["frame"])
             text += [
                 "",
                 f"- [{'x' if n['done'] else ' '}] **{span}** · {n['tag']} · {area}"
                 + (" · reusable" if n["remember"] else ""),
-                "  " + n["text"].replace("\n", "\n  "),
             ]
-    for dest in [DATA, folder] if folder else [DATA]:
-        put(dest / "Review.md", "\n".join(text) + "\n")
-        put(
-            dest / "Review.json",
-            dict(
-                fps=60,
-                style=manual["text"],
-                preferences=rules,
-                clips=[
-                    {
-                        **{k: v for k, v in c.items() if k != "peaks"},
-                        "aspect": c.get("aspect", "9:16"),
-                        "output": dict(width=canvas(c)[0], height=canvas(c)[1], fps=60),
-                        "path": str(LIB / c["id"] / c["original"]),
-                    }
-                    for c in clips
-                ],
-            ),
-        )
+            if n["text"]:
+                text.append("  " + n["text"].replace("\n", "\n  "))
+            for i, image in enumerate(n.get("images", []), 1):
+                purpose = IMAGE_ROLES[image["role"]]
+                text.append(f"  - [{purpose} {i}]({image['relativePath']})")
+    dest = folder or DATA
+    put(dest / "Review.md", "\n".join(text) + "\n")
+    put(
+        dest / "Review.json",
+        dict(
+            fps=60,
+            style=manual["text"],
+            preferences=rules,
+            clips=[
+                {
+                    **{k: v for k, v in c.items() if k != "peaks"},
+                    "aspect": c.get("aspect", "9:16"),
+                    "output": dict(width=canvas(c)[0], height=canvas(c)[1], fps=60),
+                    "path": str(LIB / c["id"] / c["original"]),
+                }
+                for c in clips
+            ],
+        ),
+    )
 
 
 def update(doc, data):
@@ -412,6 +476,10 @@ def update(doc, data):
                 if x["kind"] not in ("mute", "cut"):
                     raise ValueError("Unknown edit.")
             else:
+                frame = x.get("frame", x["a"])
+                if type(frame) is not int or not x["a"] <= frame <= x["b"]:
+                    raise ValueError("Marked frame must be within the note range.")
+                validate_images(x, LIB / doc["id"])
                 r = x["rect"]
                 if r is not None and (
                     not isinstance(r, list)
@@ -689,6 +757,58 @@ def media(id, kind):
     )
 
 
+@app.post("/api/images/<id>")
+def upload_image(id):
+    clip = locate(id)
+    request.max_content_length = REFERENCE_LIMIT
+    raw = request.get_data(cache=False)
+    try:
+        with Image.open(io.BytesIO(raw), formats=list(IMAGE_FORMATS)) as image:
+            if image.width * image.height > 25_000_000 or getattr(
+                image, "is_animated", False
+            ):
+                raise ValueError("Choose a still image up to 25 megapixels.")
+            suffix = IMAGE_FORMATS[image.format]
+            image.load()
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError("Choose a valid PNG, JPEG or WebP image.") from exc
+    name = hashlib.sha256(raw).hexdigest() + "." + suffix
+    folder = clip / "References"
+    folder.mkdir(exist_ok=True)
+    target = folder / name
+    if not target.exists():
+        tmp = target.with_suffix("." + uuid.uuid4().hex)
+        try:
+            tmp.write_bytes(raw)
+            tmp.replace(target)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return dict(
+        file=name, name=image_name(request.args.get("name", "Image")), role="reference"
+    )
+
+
+@app.get("/images/<id>/<name>")
+def get_image(id, name):
+    path = reference_path(locate(id), name)
+    if "thumb" in request.args:
+        thumb = path.parent / "thumbs" / (path.stem + ".png")
+        if not thumb.exists():
+            thumb.parent.mkdir(exist_ok=True)
+            tmp = thumb.with_suffix("." + uuid.uuid4().hex)
+            try:
+                with Image.open(path) as image:
+                    image.thumbnail((160, 160))
+                    ImageOps.exif_transpose(image).convert("RGBA").save(tmp, format="PNG")
+                tmp.replace(thumb)
+            finally:
+                tmp.unlink(missing_ok=True)
+        path = thumb
+    response = send_file(path, conditional=True)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
 @app.post("/api/import")
 def upload():
     name = Path(request.args["name"])
@@ -741,7 +861,12 @@ def round_notes():
     with lock:
         folder = ROUNDS / stamp()
         folder.mkdir()
-        snapshot(folder)
+        try:
+            snapshot()
+            snapshot(folder)
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
         return {"path": str(folder / "Review.md")}
 
 

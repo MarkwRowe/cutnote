@@ -90,7 +90,7 @@ def main():
     if (
         not marker.exists()
         or marker.read_bytes() != req.read_bytes()
-        or not available("flask,numpy")
+        or not available("flask,numpy,PIL.Image")
     ):
         install("-r", str(req))
         marker.write_bytes(req.read_bytes())
