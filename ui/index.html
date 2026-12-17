@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Cutnote · Video review</title>
     <link rel="stylesheet" href="/ui/main.css" />
+    <script src="/ui/suggestions.js" defer></script>
     <script src="/ui/app.js" defer></script>
   </head>
   <body>
@@ -227,6 +228,10 @@
               >Draw a box on the paused frame to preview the first insert. Your
               editor applies it in the next pass.</small
             >
+            <section id="prompts" aria-label="Suggested note prompts" hidden>
+              <p><strong>Suggestions</strong><small></small></p>
+              <div></div>
+            </section>
             <textarea
               id="text"
               rows="3"

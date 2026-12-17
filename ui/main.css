@@ -1284,3 +1284,52 @@ body.hideRight {
     line-height: 1.25;
   }
 }
+
+#prompts {
+  margin: 5px 0 8px;
+}
+#prompts p {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 0 0 5px;
+  font-size: 11px;
+  color: var(--mint);
+}
+#prompts small {
+  color: var(--dim);
+  font-size: 10.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+#prompts div {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  min-height: 27px;
+}
+#prompts button {
+  border: 1px solid #36463f;
+  background: #1c2926;
+  color: #c8edde;
+  min-height: 27px;
+  font-size: 11px;
+  line-height: 1.15;
+  padding: 4px 2px;
+  white-space: normal;
+}
+#prompts button:hover,
+#prompts button:focus-visible {
+  background: var(--shade);
+  border-color: var(--mint);
+  color: var(--mint);
+}
+@media (max-height: 805px) {
+  #prompts {
+    margin: 2px 0 4px;
+  }
+  #prompts p {
+    margin-bottom: 3px;
+  }
+}

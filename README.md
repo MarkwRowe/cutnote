@@ -41,6 +41,12 @@ Open [127.0.0.1:47892](http://127.0.0.1:47892/) in a desktop browser with H.264 
 | --- | --- |
 | [![Timeline range with a caption note](docs/range.png)](docs/range.png) | [![Portrait export settings](docs/export.png)](docs/export.png) |
 
+## Suggested note prompts
+
+Pause, mark a box or select a time range. Three prompts appear just above the note text. Hover for the full wording. Click one to append it to the draft, edit the wording and save when ready. Existing text stays in place. If your draft is pinned, the suggestions follow its timecode.
+
+Cutnote samples nearby frames or points across the selection in the browser. It checks brightness, visual changes, audio levels, selection length, image attachments and timeline edits. A box focuses the picture analysis on that area after cropping. These are local editing suggestions. They do not identify objects or transcribe speech. If a second decoder is unavailable, Cutnote uses the timing, waveform and note context.
+
 ## Add images to a note
 
 Pause at a frame, select a time range or draw a box. Click **Add image**, drop a picture into Cutnote, or paste with **Ctrl+V** or **⌘V**. You can also attach the image first and then draw the box. If you drew inside a selected time range, click **Use range** to keep both the box and the range.

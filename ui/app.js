@@ -496,6 +496,7 @@ function layout() {
   v.style.objectPosition =
     c.layout === "fit" ? "50% 50%" : pct(c.pan / 100) + " " + pct(c.pan / 100);
   fit();
+  refreshIdeas();
   $("spec").textContent = c.aspect + "  ·  1080p  ·  60 fps";
   $("safebox").classList.toggle("wide", c.aspect === "16:9");
   label(
@@ -566,8 +567,48 @@ function selection() {
 let lastMark = "",
   lastAt = "";
 setInterval(() => fetch("/api/alive").catch(() => {}), 60000);
+const suggest = noteIdeas.create($("prompts"), ({ text, tag }) => {
+  if (!c || !v.paused || voice || attaching) return;
+  const field = $("text");
+  const value = field.value;
+  if (!value.split("\n").includes(text)) {
+    const next = value.trim()
+      ? value + (value.endsWith("\n") ? "" : "\n") + text
+      : text;
+    if (next.length > field.maxLength) return toast("This note is full.");
+    if (!value.trim() && $("tag").value === "General") $("tag").value = tag;
+    field.value = next;
+  }
+  compose();
+  field.setSelectionRange(field.value.length, field.value.length);
+  field.scrollTop = field.scrollHeight;
+  draft();
+});
+function refreshIdeas() {
+  if (!c || !v.paused || attaching || voice) return suggest(null);
+  const a = r?.a ?? anchor ?? f;
+  const b = r?.b ?? a;
+  // A draft can remain pinned to a different moment while the viewer scrubs.
+  const frame = rect || images.length ? clamp(anchor ?? f, a, b) : a;
+  suggest({
+    id: c.id,
+    frames: c.frames,
+    aspect: c.aspect,
+    layout: c.layout,
+    pan: c.pan,
+    audio: c.audio,
+    peaks: c.peaks,
+    edits: c.edits,
+    a,
+    b,
+    frame,
+    rect,
+    image: images.find((x) => x.role === "insert")?.role ?? images[0]?.role,
+  });
+}
 function display() {
   if (!c) return;
+  refreshIdeas();
   if (document.activeElement !== $("cursor")) $("cursor").value = tc(f);
   $("head").style.left = pos(f);
   const at = r ? span(r) : tc(anchor ?? f);
@@ -659,6 +700,7 @@ function tick() {
   requestAnimationFrame(tick);
 }
 v.onplay = () => {
+  suggest(null);
   label("play", "pause");
   tick();
 };
