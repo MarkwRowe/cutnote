@@ -29,3 +29,8 @@ Review.md
 Review.json
 Editing style.md
 style.json
+/windows/build/
+/windows/dist/
+/windows/host/obj/
+/windows/host/bin/
+/windows/smoke/

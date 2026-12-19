@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Cutnote · Video review</title>
+    <link rel="stylesheet" href="/ui/main.css" />
+    <script src="/ui/suggestions.js" defer></script>
+    <script src="/ui/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <button
+        id="libraryBtn"
+        title="Toggle library"
+        data-icon="panel-left"
+      ></button>
+      <div class="brand"><img width="36" height="36" src="/ui/peach.png" alt="">Cutnote</div>
+      <div class="sep"></div>
+      <span id="project">Library</span><span class="slash">/</span
+      ><b id="title">Opening library…</b>
+      <div class="grow"></div>
+      <small id="status" role="status">Local workspace</small>
+      <button id="retrySave" class="border" hidden>Retry save</button>
+      <button
+        id="theme" title="Switch theme">Light mode</button><button id="keys"
+        data-icon="keyboard"
+        title="Keyboard shortcuts (?)"
+      ></button>
+      <button class="border" id="batch" data-icon="files">Export notes</button>
+      <button class="primary" id="export" data-icon="arrow-up-right">
+        Export
+      </button>
+    </header>
+    <main>
+      <aside id="left">
+        <div class="heading">
+          <h2>Clips</h2>
+          <span class="count" id="clipCount"></span>
+          <div class="grow"></div>
+          <button id="add" data-icon="plus" title="Import footage"></button>
+        </div>
+        <input
+          id="file"
+          type="file"
+          hidden
+          accept="video/*,.mkv,.m4v"
+          multiple
+        />
+        <div id="clips"></div>
+        <button id="import" data-icon="upload">Import video</button>
+        <div class="block">
+          <div class="row">
+            <h3>Timeline edits</h3>
+            <span class="grow"></span
+            ><button data-icon="undo-2" id="undo" title="Undo edit"></button
+            ><button data-icon="redo-2" id="redo" title="Redo edit"></button>
+          </div>
+          <div id="changes"></div>
+        </div>
+        <div class="grow"></div>
+        <div id="leftBottom">
+          <button data-icon="book-open" id="style">
+            Editing style<span class="grow"></span
+            ><span id="prefCount"></span></button
+          ><button data-icon="folder-open" id="history">
+            Exports<span class="grow"></span><span id="exCount"></span>
+          </button>
+        </div>
+      </aside>
+      <section id="center">
+        <div class="viewerbar">
+          <button
+            id="draw"
+            data-icon="square-dashed"
+            title="Draw a box on the current frame. Choose Use range to include a previous selection."
+          >
+            Mark area
+          </button>
+          <button
+            id="guides"
+            data-icon="scan"
+            title="Show approximate safe area"
+          >
+            Safe area</button
+          ><span class="grow"></span>
+          <select id="look" aria-label="Clip effect" disabled><option value="none">No effect</option><option value="mono">Monochrome</option><option value="vivid">Vivid</option><option value="mirror">Mirror</option></select><button id="layout" data-icon="crop" title="Framing and alignment">
+            Fill</button
+          ><button
+            id="bigger"
+            data-icon="maximize-2"
+            title="Focus viewer (F)"
+          ></button>
+        </div>
+        <div id="stage">
+          <div id="screen">
+            <video id="v" preload="auto" playsinline></video>
+            <div id="safebox" hidden></div>
+            <div id="marks"></div>
+            <div id="selection" hidden></div>
+            <div id="cutlabel" hidden></div>
+          </div>
+          <div id="blank" hidden>
+            <img class="mascot" src="/ui/hero.png" alt="">
+            <h1>Start a new edit</h1>
+            <p>Drop a video here or choose a file from your computer.</p>
+            <button id="pick" class="primary">Choose video</button
+            ><small>Cutnote saves a copy on this computer.</small>
+          </div>
+        </div>
+        <div class="transport">
+          <button
+            id="sound"
+            data-icon="volume-2"
+            title="Mute playback (M)"
+          ></button>
+          <select id="speed" aria-label="Speed">
+            <option value=".25">0.25×</option>
+            <option value=".5">0.5×</option>
+            <option selected value="1">1×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2×</option>
+          </select>
+          <span class="grow"></span
+          ><button
+            id="back"
+            data-icon="chevrons-left"
+            title="Back one second (Shift ←)"
+          ></button
+          ><button
+            id="prev"
+            data-icon="step-back"
+            title="Previous frame (←)"
+          ></button
+          ><button
+            id="play"
+            data-icon="play"
+            title="Play or pause (Space)"
+          ></button
+          ><button
+            id="next"
+            data-icon="step-forward"
+            title="Next frame (→)"
+          ></button
+          ><button
+            id="fwd"
+            data-icon="chevrons-right"
+            title="Forward one second (Shift →)"
+          ></button
+          ><span class="grow"></span
+          ><button
+            id="loop"
+            data-icon="repeat"
+            title="Loop selection or entire clip (L)"
+          ></button
+          ><button
+            id="notesBtn"
+            title="Toggle notes"
+            data-icon="panel-right"
+          ></button>
+        </div>
+      </section>
+      <aside id="right">
+        <div class="heading">
+          <h2>Review notes</h2>
+          <span id="noteCount" class="count">0</span><span class="grow"></span
+          ><button
+            id="newNote"
+            data-icon="message-square-plus"
+            title="New note (N)"
+          ></button>
+        </div>
+        <div class="tabs">
+          <button class="on" data-filter="all">All</button
+          ><button data-filter="open">Open</button
+          ><button data-filter="done">Resolved</button>
+        </div>
+        <div id="notes"></div>
+        <div id="composer">
+          <div class="row">
+            <button
+              id="at"
+              class="code"
+              data-icon="clock-3"
+              title="Jump to this note"
+            ></button
+            ><button
+              id="area"
+              hidden
+              title="Clear marked area"
+              data-icon="square-dashed"
+            >
+              Area ×</button
+            ><button id="reuseRange" hidden>Use range</button
+            ><span class="grow"></span
+            ><button id="clear" data-icon="x" title="Discard draft"></button>
+          </div>
+          <div class="input">
+            <div class="row imageBar">
+              <button
+                id="attach"
+                data-icon="image"
+                title="Attach a PNG, JPEG or WebP image"
+              >
+                Add image
+              </button>
+              <input
+                id="imageFile"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                hidden
+                multiple
+              />
+              <small id="imageHint" aria-live="polite">or paste / drop</small>
+            </div>
+            <div id="attachments"></div>
+            <small id="imageGuide" hidden
+              >Draw a box on the paused frame to preview the first insert. Your
+              editor applies it in the next pass.</small
+            >
+            <section id="prompts" aria-label="Suggested note prompts" hidden>
+              <p><strong>Suggestions</strong><small></small></p>
+              <div></div>
+            </section>
+            <textarea
+              id="text"
+              rows="3"
+              maxlength="12000"
+              placeholder="What should change here?"
+              aria-label="Note"
+            ></textarea>
+            <div class="row">
+              <select id="tag" aria-label="Category">
+                <option>General</option>
+                <option>Captions</option>
+                <option>Zoom</option>
+                <option>Audio</option>
+                <option>Timing</option>
+                <option>Graphics</option>
+                <option>Color</option></select
+              ><span class="grow"></span
+              ><button
+                data-icon="mic"
+                id="voice"
+                title="Dictate locally in English"
+              >
+                Dictate
+              </button>
+            </div>
+          </div>
+          <div class="row submit">
+            <label><input type="checkbox" id="remember" />Remember style</label
+            ><span class="grow"></span
+            ><button id="saveNote" class="primary" data-icon="plus">
+              Add note
+            </button>
+          </div>
+        </div>
+      </aside>
+    </main>
+    <footer>
+      <div id="tools">
+        <input
+          id="cursor"
+          class="code"
+          title="Go to HH:MM:SS.FF, MM:SS.FF or enter seconds"
+          aria-label="Timecode"
+          value="00:00.00"
+        /><span class="slash">/</span
+        ><span class="code" id="duration">00:00.00</span>
+        <div class="sep"></div>
+        <button id="start" title="Mark in (I)">[ In</button
+        ><button id="end" title="Mark out (O)">Out ]</button>
+        <button
+          id="range"
+          class="code"
+          title="Clear range (Esc)"
+          hidden
+        ></button>
+        <button
+          id="cut"
+          data-icon="scissors"
+          title="Remove selected time from playback and export"
+        >
+          Cut
+        </button>
+        <button
+          id="mute"
+          data-icon="volume-x"
+          title="Silence selected time in playback and export"
+        >
+          Mute
+        </button>
+        <div class="grow"></div>
+        <span id="spec">9:16 &nbsp; · &nbsp; 1080p &nbsp; · &nbsp; 60 fps</span>
+        <div class="sep"></div>
+        <button id="minus" data-icon="minus" title="Zoom out"></button
+        ><input
+          id="zoom"
+          type="range"
+          min="1"
+          max="12"
+          step=".5"
+          value="1"
+          title="Timeline zoom"
+        /><button id="plus" data-icon="plus" title="Zoom in"></button>
+      </div>
+      <div id="scroll">
+        <div id="timeline">
+          <div id="ruler"></div>
+          <div id="strip"></div>
+          <canvas id="wave"></canvas>
+          <div id="edits"></div>
+          <div id="span" hidden></div>
+          <div id="flags"></div>
+          <div id="head"></div>
+          <div id="hovertime" hidden></div>
+        </div>
+      </div>
+      <div class="hint">
+        <span>Drag to select · Click to seek · Esc to deselect</span
+        ><span class="grow"></span><span>Space &nbsp; Play</span
+        ><span>← → &nbsp; Frame</span><span>N &nbsp; Note</span
+        ><span>Ctrl ↵ &nbsp; Save note</span>
+      </div>
+    </footer>
+    <dialog id="modal">
+      <div class="row">
+        <h2 id="modalTitle"></h2>
+        <span class="grow"></span
+        ><button id="close" data-icon="x" title="Close"></button>
+      </div>
+      <div id="body"></div>
+    </dialog>
+    <div id="notice" hidden role="status"></div>
+    <div id="drop" hidden>Drop footage to import</div>
+  </body>
+</html>

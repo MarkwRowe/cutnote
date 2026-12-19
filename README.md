@@ -2,7 +2,11 @@
 
 **Open-source video review for long-form videos, Shorts, Reels and TikTok.** Pause on a frame, draw a box around what needs changing and leave a note with an optional image. Save the entire round as one prompt with exact timing and coordinates for a local editing agent.
 
-[Download ZIP](https://github.com/MarkwRowe/cutnote/archive/refs/heads/main.zip) · [Agent setup](AGENTS.md) · [MIT license](LICENSE)
+[Releases](https://github.com/MarkwRowe/cutnote/releases) · [Source ZIP](https://github.com/MarkwRowe/cutnote/archive/refs/heads/main.zip) · [Agent setup](AGENTS.md) · [MIT license](LICENSE)
+
+**Windows x64**. Look for `Cutnote.exe` under a release’s Assets. If listed, download the one file and double-click it. The first launch prepares a local copy of the editor. If Microsoft WebView2 is missing, Cutnote offers to install it. No terminal or AI assistant is required. If only source archives appear, that release has no packaged app. See the [Windows build guide](windows/README.md).
+
+**Mac and Linux**. Use the source installation instructions below. The Windows preview uses its own library and excludes dictation.
 
 **[▶ Watch the 18-second Cutnote demo](https://github.com/MarkwRowe/cutnote/raw/refs/heads/main/docs/cutnote-launch.mp4)** · MP4, 9.2 MB
 
