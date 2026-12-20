@@ -93,7 +93,8 @@ async function api(path, data) {
   }
   const res = await fetch("/api/" + path, opts);
   const json = await res.json();
-  if (!res.ok) throw Error(json.error || "Request failed");
+  if (!res.ok)
+    throw Object.assign(Error(json.error || "Request failed"), { status: res.status });
   return json;
 }
 function status() {
@@ -105,22 +106,55 @@ function status() {
   $("status").classList.toggle("warn", !!(failed || saving));
   $("status").title = failed || lib.root;
 }
+// Note ids each clip had on disk at the last sync, to tell added notes from removed ones.
+const synced = new Map();
+const remember = (clip) => synced.set(clip.id, new Set(clip.notes.map((n) => n.id)));
+// Keeps this window's notes, adds notes made elsewhere (phone, another window)
+// and drops notes removed elsewhere.
+function merge(clip, latest) {
+  const base = synced.get(clip.id) || new Set(),
+    mine = new Set(clip.notes.map((n) => n.id)),
+    there = new Set(latest.notes.map((n) => n.id));
+  clip.notes = clip.notes
+    .filter((n) => there.has(n.id) || !base.has(n.id))
+    .concat(latest.notes.filter((n) => !mine.has(n.id) && !base.has(n.id)));
+  clip.version = latest.version;
+  remember(latest);
+  if (clip === c) {
+    renderNotes();
+    display();
+  }
+}
 function persist() {
   const clip = c,
-    data = structuredClone({
-      notes: c.notes,
-      edits: c.edits,
-      aspect: c.aspect,
-      layout: c.layout,
-      pan: c.pan,
-    });
+    pack = () =>
+      structuredClone({
+        notes: clip.notes,
+        edits: clip.edits,
+        aspect: clip.aspect,
+        layout: clip.layout,
+        pan: clip.pan,
+      });
+  let data = pack();
   saving++;
   status();
   queue = queue.then(async () => {
     try {
-      clip.version = (
-        await api("save/" + clip.id, { ...data, version: clip.version })
-      ).version;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          clip.version = (
+            await api("save/" + clip.id, { ...data, version: clip.version })
+          ).version;
+          synced.set(clip.id, new Set(data.notes.map((n) => n.id)));
+          break;
+        } catch (e) {
+          if (e.status !== 409 || attempt) throw e;
+          const latest = (await api("library")).clips.find((x) => x.id === clip.id);
+          if (!latest) throw e;
+          merge(clip, latest);
+          data = pack();
+        }
+      }
       failed = "";
     } catch (e) {
       failed = e.message;
@@ -439,6 +473,7 @@ async function select(x) {
   }
   c = x;
   c.aspect ??= "9:16";
+  remember(c);
   $("cursor").classList.toggle("long", c.frames >= 216000);
   undo = [];
   redo = [];
@@ -1243,7 +1278,8 @@ function edits() {
           icon("x") +
           "</button></div>",
       )
-      .join("") || "Select a range below to cut or mute part of this clip.";
+      .join("");
+  $("changes").closest(".block").hidden = !c.edits.length;
   Array.from($("changes").children).forEach((row, i) => {
     const e = c.edits[i];
     row.firstChild.onclick = () => {
@@ -1288,12 +1324,25 @@ function change(next, stack = undo) {
   edits();
   persist();
 }
+// Cutnote takes notes for the editor and never edits the video itself.
+const quick = {
+  cut: ["Timing", "Cut this section."],
+  mute: ["Audio", "Mute this section."],
+};
 for (const kind of ["cut", "mute"])
-  on(kind, () => {
-    if (r) {
-      v.pause();
-      change([...c.edits, { ...r, kind }]);
-    }
+  on(kind, async () => {
+    if (!r || !c) return;
+    v.pause();
+    const [tag, text] = quick[kind],
+      id = crypto.randomUUID();
+    c.notes.push({ id, a: r.a, b: r.b, frame: r.a, images: [], text, rect: null,
+      done: false, tag, remember: false });
+    active = id;
+    filter = "all";
+    range(null);
+    renderNotes();
+    await persist();
+    if (!failed) toast("Note added: " + text);
   });
 on("undo", () => change(undo.pop(), redo));
 on("redo", () => change(redo.pop(), undo));
@@ -1686,6 +1735,7 @@ window.addEventListener("keydown", (e) => {
     if (key === "escape") e.target.blur();
     return;
   }
+  if (key === " " && e.target.closest?.("button, a, summary, [role=button]")) return;
   if (ctrl) {
     if (["z", "y"].includes(key)) {
       e.preventDefault();

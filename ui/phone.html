@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1c1d21" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Cutnote notes</title>
+    <link rel="stylesheet" href="/ui/phone.css" />
+    <script src="/ui/phone.js" defer></script>
+  </head>
+  <body>
+    <header class="top">
+      <button id="back" class="iconBtn" aria-label="All videos" hidden></button>
+      <img class="logo" src="/ui/peach.png" alt="" width="32" height="32" />
+      <h1 id="heading">Cutnote</h1>
+      <button id="send" class="ghost" hidden>Send to editor</button>
+    </header>
+
+    <main>
+      <section id="join" class="screen" hidden>
+        <div class="empty">
+          <h2>Scan the code on your computer</h2>
+          <p id="joinWhy">Open Cutnote on your computer, choose Phone, then scan the code with this phone’s camera.</p>
+        </div>
+      </section>
+
+      <section id="home" class="screen" hidden>
+        <p class="lead">Pick a video and say what to change. Cutnote turns it into clear notes for your editor, so you don’t have to explain it twice.</p>
+        <label class="add" id="addLabel">
+          <span data-icon="upload"></span>Add a video from this phone
+          <input id="file" type="file" accept="video/*" hidden />
+        </label>
+        <div id="upload" class="upload" hidden>
+          <span id="uploadText">Sending…</span>
+          <progress id="uploadBar" max="100" value="0"></progress>
+        </div>
+        <ul id="clips" class="clips"></ul>
+      </section>
+
+      <section id="clip" class="screen" hidden>
+        <div class="stage">
+          <div class="frame" id="frame">
+            <video id="v" playsinline preload="auto" controls></video>
+            <div id="marks"></div>
+            <div id="box" class="box" hidden></div>
+            <div id="draw" aria-label="Draw a box over the area"></div>
+          </div>
+        </div>
+
+        <div class="moment">
+          <button id="at" class="pill" title="Jump to this time"></button>
+          <button id="clearRange" class="iconBtn small" aria-label="Clear the time range" hidden></button>
+          <span class="grow"></span>
+          <button id="markStart" class="tool">Start</button>
+          <button id="markEnd" class="tool">End</button>
+          <button id="drawBtn" class="tool" aria-pressed="false">Box</button>
+        </div>
+
+        <form id="composer" class="composer" autocomplete="off">
+          <textarea
+            id="text"
+            rows="2"
+            maxlength="600"
+            enterkeyhint="send"
+            placeholder="What should change here? Type it, or tap your keyboard’s mic."
+          ></textarea>
+          <div class="quick" id="quick">
+            <button type="button">Cut this</button>
+            <button type="button">Mute this</button>
+            <button type="button">Zoom in</button>
+            <button type="button">Blur this</button>
+            <button type="button">Highlight this</button>
+            <button type="button">Pop captions</button>
+          </div>
+          <div class="row">
+            <button id="styleBtn" type="button" class="ghost">Creator styles</button>
+            <span class="grow"></span>
+            <button id="addNote" class="primary" type="submit">Add note</button>
+          </div>
+        </form>
+
+        <div class="listHead">
+          <h2>Notes for your editor</h2>
+          <span id="count"></span>
+        </div>
+        <ul id="notes" class="notes"></ul>
+      </section>
+    </main>
+
+    <div id="sheet" class="sheet" hidden>
+      <div class="sheetBody" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+        <div class="grab"></div>
+        <h2 id="sheetTitle"></h2>
+        <div id="sheetContent"></div>
+      </div>
+    </div>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

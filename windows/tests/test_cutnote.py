@@ -2,11 +2,15 @@
 
 import json
 import os
+import re
 import subprocess
 import tempfile
 import time
 import unittest
+from io import BytesIO
 from pathlib import Path
+
+from PIL import Image
 
 root = tempfile.TemporaryDirectory()
 os.environ["CUTNOTE_ROOT"] = root.name
@@ -262,6 +266,221 @@ class ReviewTests(unittest.TestCase):
         self.assertLess(abs(pcm[18000:25000]).max(), 40)
         clip.update(version=1, edits=[dict(a=0, b=59, kind="cut")])
         self.assertEqual(self.post(route, json=clip).status_code, 400)
+
+    def build(self, name, *args):
+        source = Path(root.name) / name
+        subprocess.run([app.FF, "-nostdin", "-v", "error", "-y", *args, source], check=True)
+        return source
+
+    def bring(self, source, name=None):
+        return self.finish(
+            self.post("import", query_string={"name": name or source.name}, data=source.read_bytes())
+        )
+
+    def test_late_audio_stays_in_sync(self):
+        source = self.build(
+            "late.mp4", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=2",
+            "-itsoffset", "0.5", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.5",
+            "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+        )
+        clip = self.bring(source)
+        peaks = app.np.array(clip["peaks"])
+        start = app.np.flatnonzero(peaks > 0.3)[0] / len(peaks) * clip["seconds"]
+        self.assertAlmostEqual(start, 0.5, delta=0.06)
+        out = app.OUT / self.finish(self.post("export/" + clip["id"], json={}))
+        pcm = app.np.frombuffer(
+            app.run([app.FF, "-v", "error", "-i", out, "-vn", "-ac", "1", "-ar", "48000", "-f", "s16le", "-"]),
+            "<i2",
+        )
+        self.assertAlmostEqual(app.np.flatnonzero(abs(pcm) > 1500)[0] / 48000, 0.5, delta=0.06)
+
+    def test_wide_pixels_keep_their_shape(self):
+        source = self.build(
+            "wide.mp4", "-f", "lavfi", "-i",
+            "color=black:size=640x360:rate=30:duration=1,drawbox=x=220:y=80:w=100:h=200:color=white:t=fill",
+            "-vf", "setsar=2/1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        )
+        clip = self.bring(source)
+        self.assertEqual((clip["width"], clip["height"]), (1280, 360))
+        clip["layout"] = "fit"
+        self.assertEqual(self.post("save/" + clip["id"], json=clip).status_code, 200)
+        out = app.OUT / self.finish(self.post("export/" + clip["id"], json={}))
+        grey = app.np.frombuffer(
+            app.run([app.FF, "-v", "error", "-i", out, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"]),
+            "u1",
+        ).reshape(1080, 1920)
+        ys, xs = app.np.nonzero(grey > 128)
+        # The stored box is 100 x 200 with double width pixels, so it must look square.
+        self.assertAlmostEqual(app.np.ptp(xs) / app.np.ptp(ys), 1, delta=0.05)
+
+    def test_unusual_files(self):
+        video = ("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=1", "-c:v", "libx264")
+        ten = self.bring(self.build("ten.mp4", *video, "-pix_fmt", "yuv422p10le"))
+        self.assertEqual(ten["playback"], "playback.mp4")
+        clip = self.bring(self.build("plain.mp4", *video, "-pix_fmt", "yuv420p"), "\U0001f525.mp4")
+        self.assertTrue(self.finish(self.post("export/" + clip["id"], json={})).startswith("Cutnote - "))
+        for url in ("/api/job/missing", f"/media/{clip['id']}/missing"):
+            self.assertEqual(self.client.get(url, base_url=app.URL).status_code, 404)
+        clip["notes"] = [dict(id="edge", a=0, b=0, frame=0, rect=[0.75, 0.5, 0.9, 0.9], text="Edge",
+                              tag="General", done=False, remember=False)]
+        self.assertEqual(self.post("save/" + clip["id"], json=clip).status_code, 200)
+        self.assertEqual(app.get(app.LIB / clip["id"] / "clip.json")["notes"][0]["rect"], [0.75, 0.5, 0.25, 0.5])
+
+    def test_lost_image_and_damaged_clip(self):
+        from io import BytesIO
+
+        from PIL import Image
+
+        clip = self.sample(False)
+        data = BytesIO()
+        Image.new("RGB", (9, 9)).save(data, "PNG")
+        image = self.post(f"images/{clip['id']}?name=a.png", data=data.getvalue()).json
+        clip["notes"] = [dict(id="lost", a=0, b=0, frame=0, rect=None, text="Keep me", tag="General",
+                              done=False, remember=False, images=[image])]
+        clip["version"] = self.post("save/" + clip["id"], json=clip).json["version"]
+        (app.LIB / clip["id"] / "References" / image["file"]).unlink()
+        self.assertEqual(self.post("save/" + clip["id"], json=clip).status_code, 200)
+        saved = self.post("round", json={"confirmed": True})
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertIn("image file is missing", Path(saved.json["path"]).read_text("utf8"))
+        path = app.LIB / clip["id"] / "clip.json"
+        raw = path.read_bytes()
+        try:
+            path.write_bytes(raw[:-20])
+            with self.assertLogs(level="ERROR"):
+                library = self.client.get("/api/library", base_url=app.URL)
+            self.assertEqual(library.status_code, 200)
+            self.assertEqual(library.json["damaged"], 1)
+            self.assertNotIn(clip["id"], [c["id"] for c in library.json["clips"]])
+        finally:
+            path.write_bytes(raw)
+
+    def test_requests_become_notes(self):
+        clip = self.sample()
+        names = [s["key"] for s in self.client.get("/api/styles", base_url=app.URL).json["styles"]]
+        self.assertIn("challenge", names)
+        view = {"frame": 10, "range": [5, 40], "rect": [0.2, 0.2, 0.3, 0.3]}
+        plan = self.post("plan/" + clip["id"], json={"text": "blur this and add pop captions", "view": view})
+        self.assertEqual(plan.status_code, 200, plan.data)
+        steps = plan.json["steps"]
+        saved = self.post("accept/" + clip["id"], json={"steps": steps, "version": clip["version"]})
+        self.assertEqual(saved.status_code, 200, saved.data)
+        notes = saved.json["clip"]["notes"]
+        self.assertEqual([n["tag"] for n in notes], ["Graphics", "Captions"])
+        self.assertEqual((notes[0]["a"], notes[0]["b"], notes[0]["rect"]), (5, 40, [0.2, 0.2, 0.3, 0.3]))
+        self.assertEqual(saved.json["clip"]["edits"], [])
+        stale = self.post("accept/" + clip["id"], json={"steps": steps, "version": clip["version"]})
+        self.assertEqual(stale.status_code, 409)
+        unread = self.post("plan/" + clip["id"], json={"text": "make it sadder"}).json
+        self.assertIn("make it sadder", unread["handoff"])
+        reply = '{"steps":[{"note":1,"do":"look","when":"clip","where":"frame","style":"mono"}]}'
+        answered = self.post("answer/" + clip["id"], json={"text": "make it sadder", "reply": reply}).json
+        self.assertEqual(answered["steps"][0]["notes"][0]["text"],
+                         "Whole video: Make it black and white.\nAsked: \u201cmake it sadder\u201d")
+        styled = self.post("plan/" + clip["id"], json={"style": "gym", "pace": "fast"}).json
+        self.assertEqual(styled["steps"][0]["id"], "brief")
+        self.assertEqual(self.post("plan/" + clip["id"], json={"style": "nope"}).status_code, 400)
+        self.assertEqual(self.client.get("/api/ai", base_url=app.URL).json["model"], "")
+        settings = {"kind": "openai", "url": "http://192.168.1.20:1234/v1", "model": "m", "key": "secret-key"}
+        self.assertEqual(self.post("ai", json=settings).json, dict(settings, key=True))
+        self.assertEqual(self.post("ai", json={"kind": "bad"}).status_code, 400)
+        self.assertEqual(self.post("ai", json=dict(settings, key=None)).json["key"], True)
+        self.assertNotIn(b"secret-key", (app.DATA / "ai.json").read_bytes())
+
+    def test_phone_notes(self):
+        clip = self.sample()
+        self.assertEqual(self.client.get("/api/phone", base_url=app.URL).json["on"], False)
+        self.assertEqual(self.post("phone", json={"bogus": True}).status_code, 400)
+        state = app.phone.start(address="127.0.0.1", port=0)
+        try:
+            self.assertTrue(state["on"] and state["qr"].startswith("<svg"))
+            phone = app.phone.app.test_client()
+            url = app.phone.url
+            send = lambda route, **o: phone.post(route, base_url=url, headers={"X-Cutnote": "phone"}, **o)
+            with phone.get("/", base_url=url) as page:
+                self.assertEqual(page.status_code, 200)
+            self.assertEqual(phone.get("/ui/app.js", base_url=url).status_code, 404)
+            self.assertEqual(phone.get("/api/library", base_url=url).status_code, 401)
+            self.assertEqual(phone.get("/", base_url="http://evil.test").status_code, 403)
+            code = app.phone.code[0]
+            self.assertEqual(phone.post("/pair", base_url=url, json={"code": code}).status_code, 403)
+            self.assertEqual(send("/pair", json={"code": "wrong"}).status_code, 403)
+            self.assertEqual(send("/pair", json={"code": code}).status_code, 200)
+            self.assertEqual(send("/pair", json={"code": code}).status_code, 403)
+            listed = phone.get("/api/library", base_url=url).json["clips"]
+            self.assertEqual(listed[0]["id"], clip["id"])  # Newest first.
+            self.assertNotIn("playback", listed[0])
+            with phone.get("/media/%s/movie" % clip["id"], base_url=url) as movie:
+                self.assertEqual(movie.status_code, 200)
+            self.assertEqual(phone.get("/media/%s/strip" % clip["id"], base_url=url).status_code, 404)
+            added = send("/api/note/" + clip["id"], json={"a": 3, "b": 9, "text": "Too dark here", "rect": [0.1, 0.1, 0.5, 0.5]})
+            self.assertEqual(added.status_code, 200, added.data)
+            note = added.json["clip"]["notes"][-1]
+            self.assertEqual((note["a"], note["b"], note["text"], note["mine"]), (3, 9, "Too dark here", True))
+            desk = self.client.get("/api/library", base_url=app.URL).json["clips"]
+            self.assertIn("Too dark here", [n["text"] for c in desk for n in c["notes"]])
+            plan = send("/api/plan/" + clip["id"], json={"text": "cut this part", "view": {"frame": 2, "range": [2, 20]}}).json
+            accepted = send("/api/accept/" + clip["id"], json={"steps": plan["steps"]}).json
+            self.assertEqual(accepted["added"], 1)
+            self.assertEqual(accepted["clip"]["notes"][-1]["text"], "Cut this section.")
+            self.assertEqual(send("/api/remove/%s/%s" % (clip["id"], note["id"])).status_code, 200)
+            mark = app.phone.revision
+            self.assertEqual(send("/api/round", json={"confirmed": True}).status_code, 200)
+            self.assertGreater(app.phone.revision, 0)
+            self.assertEqual(mark, app.phone.revision)
+        finally:
+            app.phone.stop()
+        self.assertEqual(phone.get("/api/library", base_url=url).status_code, 403)
+        self.assertEqual(self.post("prefs", json={"theme": "dark"}).status_code, 200)
+        self.assertEqual(self.client.get("/api/library", base_url=app.URL).json["prefs"], {"theme": "dark"})
+
+    def test_ai_page(self):
+        clip = self.sample()
+        self.assertEqual(self.client.get("/api/agent", base_url=app.URL).json["on"], False)
+        state = app.agent.start(port=0)
+        try:
+            self.assertTrue(state["link"].startswith("http://127.0.0.1:"))
+            web = app.agent.app.test_client()
+            url = app.agent.url
+            self.assertEqual(web.get("/agent", base_url=url).status_code, 401)
+            self.assertEqual(web.get("/start?code=wrong", base_url=url).status_code, 403)
+            code = state["link"].split("code=")[1]
+            joined = web.get("/start?code=" + code, base_url=url)
+            self.assertEqual((joined.status_code, joined.headers["Location"]), (303, "/agent"))
+            self.assertEqual(app.phone.app.test_client().get("/start?code=" + code, base_url=url).status_code, 403)
+            home = web.get("/agent", base_url=url).get_data(as_text=True)
+            self.assertIn("How to help", home)
+            self.assertIn('/agent/%s"' % clip["id"], home)
+            page = web.get("/agent/" + clip["id"], base_url=url).get_data(as_text=True)
+            token = page.split('name="token" value="')[1].split('"')[0]
+            for image in ("sheet.jpg", "frame/30.jpg"):
+                with web.get("/agent/%s/%s" % (clip["id"], image), base_url=url) as shot:
+                    self.assertEqual(shot.mimetype, "image/jpeg")
+                    picture = Image.open(BytesIO(shot.data))
+                    self.assertGreater(picture.size[0], picture.size[1])  # The sample clip is wide (16:9).
+            form = {"start": "00:00.20", "end": "00:00.40", "change": "mask:blur", "where": "B2", "text": "the logo"}
+            self.assertEqual(web.post("/agent/%s/note" % clip["id"], base_url=url, data=form).status_code, 403)
+            added = web.post("/agent/%s/note" % clip["id"], base_url=url, data=dict(form, token=token))
+            self.assertEqual(added.status_code, 303, added.data)
+            no_box = web.post("/agent/%s/note" % clip["id"], base_url=url, data=dict(form, token=token, where=""))
+            self.assertEqual(no_box.status_code, 400)
+            self.assertIn("Choose Where", no_box.get_data(as_text=True))
+            notes = self.client.get("/api/library", base_url=app.URL).json["clips"]
+            note = [n for c in notes if c["id"] == clip["id"] for n in c["notes"]][-1]
+            self.assertEqual((note["a"], note["b"], note["tag"]), (20, 40, "Graphics"))
+            self.assertEqual(note["rect"], [0.33333, 0.33333, 0.33333, 0.33333])
+            self.assertEqual(note["text"], "Blur the boxed area and keep it covered as it moves.\nWhy: the logo")
+            styled = web.post("/agent/%s/style" % clip["id"], base_url=url, data={"style": "vlog", "token": token})
+            ids = re.findall(r'name="step" value="([^"]+)"', styled.get_data(as_text=True))
+            self.assertIn("brief", ids)
+            kept = web.post("/agent/%s/accept" % clip["id"], base_url=url, data={"style": "vlog", "token": token, "step": ["brief"]})
+            self.assertEqual(kept.status_code, 303)
+            text = web.get("/agent/%s.txt" % clip["id"], base_url=url).get_data(as_text=True)
+            self.assertIn("[00:00.20–00:00.40] Graphics, where B2: Blur the boxed area", text)
+            self.assertGreater(self.client.get("/api/phone", base_url=app.URL).json["revision"], 0)
+        finally:
+            app.agent.stop()
+        self.assertEqual(web.get("/agent", base_url=url).status_code, 403)
 
     def test_formats(self):
         self.assertEqual(app.canvas({"width": 1920, "height": 1080}), (1080, 1920))

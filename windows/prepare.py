@@ -65,6 +65,7 @@ for wheel in cache.glob('*.whl'):
 if expected:
     raise SystemExit("Missing locked wheels")
 shutil.copytree(base/'app', stage/'app', ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+shutil.copytree(base.parent/'engine', stage/'app'/'engine', ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
 for name in ['LICENSE','NOTICE.md']:
     shutil.copy(base.parent/name,stage/'app')
 nuget = Path(os.environ.get('NUGET_PACKAGES', Path.home()/'.nuget'/'packages'))

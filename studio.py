@@ -28,6 +28,7 @@ from werkzeug.serving import make_server
 from settings import DATA, MODEL
 
 APP = Path(__file__).resolve().parent
+from engine import actions, brain, models as ai, phone as phones, styles  # noqa: E402
 
 LIB = DATA / "Library"
 OUT = DATA / "Exports"
@@ -125,6 +126,12 @@ def probe(file):
         0,
     )
     w, h = s["width"], s["height"]
+    # Anamorphic footage stores narrow pixels. Use the size a player shows.
+    wide, _, tall = s.get("sample_aspect_ratio", "1:1").partition(":")
+    square = wide == tall or not int(wide or 0) or not int(tall or 0)
+    if not square:
+        w = max(2, round(w * int(wide) / int(tall)))
+    sound = next((x for x in inf["streams"] if x["codec_type"] == "audio"), None)
     if rotation % 180:
         w, h = h, w
     a, b = map(float, s["avg_frame_rate"].split("/"))
@@ -138,11 +145,27 @@ def probe(file):
         fps=round(a / (b or 1), 3),
         frames=max(1, round(dur * 60)),
         codec=s["codec_name"],
-        audio=next(
-            (s["codec_name"] for s in inf["streams"] if s["codec_type"] == "audio"),
-            None,
-        ),
+        audio=sound["codec_name"] if sound else None,
+        delay=float(sound.get("start_time") or 0) - float(s.get("start_time") or 0)
+        if sound
+        else 0,
+        pixels=s.get("pix_fmt"),
+        square=square,
     )
+
+
+# Convert narrow or wide pixels to square ones before framing.
+SQUARE = "scale='if(eq(sar,1)+eq(sar,0),iw,trunc(iw*sar/2)*2)':ih,setsar=1"
+
+
+def align(delay, rate):
+    """Keep sound that starts before or after the picture in sync with it."""
+    samples = round(abs(delay) * rate)
+    if not samples:
+        return ""
+    if delay > 0:
+        return f",adelay={samples}S:all=1"
+    return f",atrim=start_sample={samples},asetpts=PTS-STARTPTS"
 
 
 CANVASES = {"9:16": (1080, 1920), "16:9": (1920, 1080)}
@@ -172,6 +195,8 @@ def waveform(movie, meta):
         "-i",
         movie,
         "-vn",
+        "-af",
+        f"aresample={rate},asetpts=PTS-STARTPTS" + align(meta["delay"], rate),
         "-ac",
         "1",
         "-ar",
@@ -211,6 +236,7 @@ def prepare(d, title, original):
         original.suffix.lower() != ".mp4"
         or meta["codec"] != "h264"
         or meta["audio"] not in (None, "aac")
+        or meta["pixels"] not in ("yuv420p", "yuvj420p")
     ):
         movie = d / "playback.mp4"
         run(
@@ -325,11 +351,21 @@ def locate(id):
     return LIB / id
 
 
+damaged = set()
+
+
 def docs():
-    return [
-        get(p)
-        for p in sorted(LIB.glob("*/clip.json"), key=lambda f: f.parent.stat().st_ctime)
-    ]
+    """Read every clip. One unreadable file must not hide the rest of the library."""
+    found = []
+    for p in sorted(LIB.glob("*/clip.json"), key=lambda f: f.parent.stat().st_ctime):
+        try:
+            found.append(get(p))
+            damaged.discard(p.parent.name)
+        except (OSError, ValueError):
+            if p.parent.name not in damaged:
+                logging.exception("Could not read clip %s", p.parent.name)
+            damaged.add(p.parent.name)
+    return found
 
 
 REFERENCE_LIMIT = 12 * 1024 * 1024
@@ -353,16 +389,22 @@ def image_name(value):
     return " ".join(filename.split())[:120] or "Image"
 
 
-def validate_images(note, clip):
+def validate_images(note, clip, known=()):
     images = note.get("images", [])
     if not isinstance(images, list) or len(images) > 8:
         raise ValueError("Attach up to eight images per note.")
     for i, image in enumerate(images):
         if not isinstance(image, dict) or image.get("role") not in IMAGE_ROLES:
             raise ValueError("Choose how to use this image.")
-        path = reference_path(clip, image.get("file"))
+        try:
+            file = reference_path(clip, image.get("file")).name
+        except ValueError:
+            # A saved image can be deleted outside Cutnote. Keep the note editable.
+            if image.get("file") not in known:
+                raise
+            file = image["file"]
         images[i] = dict(
-            file=path.name, name=image_name(image.get("name", "")), role=image["role"]
+            file=file, name=image_name(image.get("name", "")), role=image["role"]
         )
 
 
@@ -372,6 +414,9 @@ def review_images(clips, folder):
         for note in clip["notes"]:
             for image in note.get("images", []):
                 source = LIB / clip["id"] / "References" / image["file"]
+                if not source.is_file():
+                    image.update(missing=True, path=str(source), relativePath=None)
+                    continue
                 if folder:
                     source = reference_path(LIB / clip["id"], image["file"])
                     dest = folder / "References" / source.name
@@ -439,7 +484,11 @@ def snapshot(folder=None):
                 text.append("  " + n["text"].replace("\n", "\n  "))
             for i, image in enumerate(n.get("images", []), 1):
                 purpose = IMAGE_ROLES[image["role"]]
-                text.append(f"  - [{purpose} {i}]({image['relativePath']})")
+                text.append(
+                    f"  - {purpose} {i}: the image file is missing"
+                    if image.get("missing")
+                    else f"  - [{purpose} {i}]({image['relativePath']})"
+                )
     dest = folder or DATA
     put(dest / "Review.md", "\n".join(text) + "\n")
     put(
@@ -462,6 +511,7 @@ def snapshot(folder=None):
 
 
 def update(doc, data):
+    known = {i["file"] for n in doc["notes"] for i in n.get("images", [])}
     for key in ("notes", "edits"):
         items = data[key]
         if not isinstance(items, list) or len(items) > (500 if key == "notes" else 80):
@@ -479,7 +529,7 @@ def update(doc, data):
                 frame = x.get("frame", x["a"])
                 if type(frame) is not int or not x["a"] <= frame <= x["b"]:
                     raise ValueError("Marked frame must be within the note range.")
-                validate_images(x, LIB / doc["id"])
+                validate_images(x, LIB / doc["id"], known)
                 r = x["rect"]
                 if r is not None and (
                     not isinstance(r, list)
@@ -487,6 +537,8 @@ def update(doc, data):
                     or not all(isinstance(i, (float, int)) and 0 <= i <= 1 for i in r)
                 ):
                     raise ValueError("Bad selection.")
+                if r is not None:
+                    r[2:] = min(r[2], 1 - r[0]), min(r[3], 1 - r[1])
                 if not isinstance(x["text"], str) or len(x["text"]) > 12000:
                     raise ValueError("Check note length.")
                 for k in ["id", "tag", "done", "remember"]:
@@ -546,13 +598,14 @@ def export(j, doc):
         raise ValueError("The whole clip is cut.")
     length = sum(b - a for a, b in spans)
     name = (
-        re.sub(r"[^\w .-]", "", doc["title"])[:60].strip()
+        (re.sub(r"[^\w .-]", "", doc["title"])[:60].strip(" .") or "Cutnote")
         + " - "
         + stamp()
         + " - 1080p60.mp4"
     )
     temp = OUT / (uuid.uuid4().hex + ".partial.mp4")
     audio = bool(doc["audio"])
+    delay = probe(LIB / doc["id"] / doc["original"])["delay"] if audio else 0
     cmd = [
         FF,
         "-nostdin",
@@ -571,6 +624,8 @@ def export(j, doc):
         not doc["edits"]
         and (doc["width"], doc["height"], doc["fps"], doc["codec"], doc["audio"])
         == (width, height, 60, "h264", "aac")
+        and doc.get("square", True)
+        and doc.get("pixels", "yuv420p") == "yuv420p"
         and doc["original"] == "source.mp4"
     ):
         cmd += ["-map", "0:v:0", "-map", "0:a:0", "-c", "copy"]
@@ -586,7 +641,9 @@ def export(j, doc):
         ]
         if audio:
             af = (
-                "[0:a:0]aresample=48000,asetpts=PTS-STARTPTS,apad=whole_len="
+                "[0:a:0]aresample=48000,asetpts=PTS-STARTPTS"
+                + align(delay, 48000)
+                + ",apad=whole_len="
                 + str(doc["frames"] * 800)
                 + ",asetnsamples=n=800:p=1"
             )
@@ -597,7 +654,7 @@ def export(j, doc):
         # Both streams select the same frame indices.
         expr = "+".join(f"between(n,{a},{b - 1})" for a, b in spans)
         fc.append(
-            f"[v0]select='{expr}',setpts=N/(60*TB),{zoom},setsar=1,format=yuv420p[vid]"
+            f"[v0]select='{expr}',setpts=N/(60*TB),{SQUARE},{zoom},setsar=1,format=yuv420p[vid]"
         )
         if audio:
             fc.append(
@@ -732,8 +789,10 @@ def library():
     with lock:
         return dict(
             clips=docs(),
+            damaged=len(damaged),
             voice=dictation_ready(),
             style=get(DATA / "style.json", {"text": ""})["text"],
+            prefs=get(DATA / "prefs.json", {}),
             root=str(DATA),
             exports=sorted(
                 [p.name for p in OUT.glob("*1080p60.mp4")],
@@ -746,6 +805,8 @@ def library():
 @app.get("/media/<id>/<kind>")
 def media(id, kind):
     d = locate(id)
+    if kind not in ("movie", "poster", "strip"):
+        abort(404)
     return send_file(
         d
         / {
@@ -917,9 +978,161 @@ def do_export(id):
     return job(export, get(locate(id) / "clip.json"))
 
 
+def ai_settings():
+    return get(DATA / "ai.json", None)
+
+
+def request_items(doc, data):
+    """One typed request, with the time and box selected in the editor."""
+    text = str(data.get("text") or "").strip()
+    if not text:
+        return []
+    view = data.get("view") or {}
+    frame = max(0, min(doc["frames"] - 1, int(view.get("frame") or 0)))
+    chosen = view.get("range")
+    chosen = (int(chosen[0]), int(chosen[1])) if chosen else None
+    rect = actions._rect(view["rect"]) if view.get("rect") else None
+    return [dict(text=text[:600], range=chosen, frame=frame, rect=rect)]
+
+
+def plan_style(data):
+    style = data.get("style") or None
+    if style is not None and style not in styles.STYLES:
+        raise ValueError("Unknown style.")
+    pace = data.get("pace") if data.get("pace") in styles.PACE else "normal"
+    skip = tuple(str(x) for x in (data.get("skip") or ())[:20])
+    return style, pace, skip
+
+
+@app.get("/api/styles")
+def style_list():
+    return dict(styles=[
+        dict(key=k, name=s["name"], group=s["group"], aspect=s["aspect"], about=s["about"], skills=s["skills"])
+        for k, s in styles.STYLES.items()
+    ])
+
+
+@app.post("/api/plan/<id>")
+def make_plan(id):
+    """Propose notes for a request or a creator style. Nothing is saved yet."""
+    doc = get(locate(id) / "clip.json")
+    data = request.json or {}
+    items = request_items(doc, data)
+    style, pace, skip = plan_style(data)
+    if not items and not style:
+        raise ValueError("Type a request or choose a style first.")
+    return brain.understand(doc, items, ai_settings(), style, pace, skip)
+
+
+@app.post("/api/answer/<id>")
+def read_reply(id):
+    """Read an answer pasted back from Claude, ChatGPT or any other AI app."""
+    doc = get(locate(id) / "clip.json")
+    data = request.json or {}
+    return brain.answer(doc, request_items(doc, data), str(data.get("reply") or "")[:20000])
+
+
+@app.post("/api/accept/<id>")
+def accept_notes(id):
+    """Save the notes from the steps the user accepted."""
+    with lock:
+        p = locate(id) / "clip.json"
+        doc = get(p)
+        data = request.json or {}
+        if data.get("version") is not None and doc["version"] != data["version"]:
+            return jsonify(error="This clip changed in another window. Reload before editing."), 409
+        steps = data.get("steps")
+        if not isinstance(steps, list) or not steps or len(steps) > 60:
+            raise ValueError("Choose at least one step to add.")
+        result = brain.apply(doc, steps)
+        doc["version"] += 1
+        put(p, doc)
+        try:
+            snapshot()
+        except Exception:
+            logging.exception("Review refresh failed after adding notes")
+        return dict(result, version=doc["version"], clip=doc)
+
+
+@app.get("/api/ai")
+def ai_get():
+    s = ai_settings() or dict(ai.DEFAULT)
+    return dict(kind=s["kind"], url=s["url"], model=s["model"], key=bool(s.get("key")))
+
+
+def ai_form():
+    data, old = request.json or {}, ai_settings() or {}
+    key = data.get("key")
+    return dict(kind=data.get("kind", "ollama"), url=data.get("url", ""), model=data.get("model", ""),
+                key=old.get("key", "") if key is None else key)
+
+
+@app.post("/api/ai")
+def ai_save():
+    with lock:
+        put(DATA / "ai.json", ai.clean(ai_form()))
+    return ai_get()
+
+
+@app.post("/api/ai/models")
+def ai_models():
+    return dict(models=ai.models(ai_form())[:200])
+
+
+changes = phones.Changes()
+phone = phones.Phone(sys.modules[__name__], changes)
+agent = phones.Phone(sys.modules[__name__], changes, mode="agent")
+
+
+@app.get("/api/phone")
+def phone_state():
+    return dict(phone.state(), agent=agent.server is not None)
+
+
+@app.post("/api/phone")
+def phone_switch():
+    """Turn phone notes on or off, or show a fresh pairing code."""
+    data = request.json or {}
+    if data.get("on") is True:
+        return phone.start()
+    if data.get("on") is False:
+        return phone.stop()
+    if data.get("renew") is True:
+        return phone.renew()
+    abort(400)
+
+
+@app.get("/api/agent")
+def agent_state():
+    return agent.state()
+
+
+@app.post("/api/agent")
+def agent_switch():
+    """Turn the AI page on or off, or make a fresh link. It listens on this computer only."""
+    data = request.json or {}
+    if data.get("on") is True:
+        return agent.start()
+    if data.get("on") is False:
+        return agent.stop()
+    if data.get("renew") is True:
+        return agent.renew()
+    abort(400)
+
+
+@app.post("/api/prefs")
+def prefs_save():
+    theme = (request.json or {}).get("theme")
+    if theme not in ("light", "dark"):
+        raise ValueError("Unknown theme.")
+    with lock:
+        put(DATA / "prefs.json", dict(get(DATA / "prefs.json", {}), theme=theme))
+    return {}
+
+
 @app.get("/api/job/<key>")
 def status(key):
-    return jobs[key]
+    return jobs.get(key) or abort(404)
 
 
 @app.get("/output/<name>")

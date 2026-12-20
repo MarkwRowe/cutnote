@@ -5,8 +5,11 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Cutnote · Video review</title>
     <link rel="stylesheet" href="/ui/main.css" />
+    <link rel="stylesheet" href="/ui/assist.css" />
     <script src="/ui/suggestions.js" defer></script>
     <script src="/ui/app.js" defer></script>
+    <script src="/ui/assist.js" defer></script>
+    <script src="/ui/pair.js" defer></script>
   </head>
   <body>
     <header>
@@ -27,8 +30,9 @@
         data-icon="keyboard"
         title="Keyboard shortcuts (?)"
       ></button>
+      <button class="border" id="phoneBtn" data-icon="smartphone" title="Take notes from your phone">Phone</button>
       <button class="border" id="batch" data-icon="files">Export notes</button>
-      <button class="primary" id="export" data-icon="arrow-up-right">
+      <button class="primary" id="export" data-icon="arrow-up-right" hidden>
         Export
       </button>
     </header>
@@ -51,7 +55,7 @@
         <button id="import" data-icon="upload">Import video</button>
         <div class="block">
           <div class="row">
-            <h3>Timeline edits</h3>
+            <h3>Earlier timeline edits</h3>
             <span class="grow"></span
             ><button data-icon="undo-2" id="undo" title="Undo edit"></button
             ><button data-icon="redo-2" id="redo" title="Redo edit"></button>
@@ -84,7 +88,7 @@
           >
             Safe area</button
           ><span class="grow"></span>
-          <select id="look" aria-label="Clip effect" disabled><option value="none">No effect</option><option value="mono">Monochrome</option><option value="vivid">Vivid</option><option value="mirror">Mirror</option></select><button id="layout" data-icon="crop" title="Framing and alignment">
+          <select id="look" aria-label="Clip effect" disabled hidden><option value="none">No effect</option><option value="mono">Monochrome</option><option value="vivid">Vivid</option><option value="mirror">Mirror</option></select><button id="layout" data-icon="crop" title="Framing and alignment">
             Fill</button
           ><button
             id="bigger"
@@ -108,6 +112,19 @@
             ><small>Cutnote saves a copy on this computer.</small>
           </div>
         </div>
+        <form id="ask" class="ask" autocomplete="off">
+          <span class="askIcon" data-icon="sparkles" aria-hidden="true"></span>
+          <input
+            id="askText"
+            maxlength="600"
+            enterkeyhint="send"
+            placeholder="Tell your editor what to change here, like “blur this” or “cut this part”"
+            aria-label="Request for your editor. Press / to type."
+          />
+          <button id="askSend" class="primary" type="submit" data-icon="arrow-up">Note it</button>
+          <button id="stylesBtn" class="border" type="button" data-icon="clapperboard">Styles</button>
+          <button id="aiBtn" class="border" type="button" data-icon="sparkles" title="Let any AI take notes in your browser">AI help</button>
+        </form>
         <div class="transport">
           <button
             id="sound"
@@ -280,14 +297,14 @@
         <button
           id="cut"
           data-icon="scissors"
-          title="Remove selected time from playback and export"
+          title="Add a note to cut the selected time"
         >
           Cut
         </button>
         <button
           id="mute"
           data-icon="volume-x"
-          title="Silence selected time in playback and export"
+          title="Add a note to mute the selected time"
         >
           Mute
         </button>
