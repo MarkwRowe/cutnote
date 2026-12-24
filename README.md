@@ -1,6 +1,11 @@
 # Cutnote
 
-**Open-source video review for long-form videos, Shorts, Reels and TikTok.** Pause on a frame, draw a box around what needs changing and leave a note with an optional image. Save the entire round as one prompt with exact timing and coordinates for a local editing agent.
+**Mark the frame, say what should change, and watch the edit before anything is rendered.** Cutnote is a free, open-source review desk for Shorts, Reels, TikTok and long videos. It runs on your computer.
+
+- **Notes that stay with their video.** Each round holds one video's open notes, with exact times and boxes.
+- **Drafts instead of renders.** Your editing AI replies with a small text file. Cutnote plays it live over the original, and you keep or skip each change.
+- **Made to save tokens.** The AI reads one short file and one picture instead of your whole library, and never re-renders the video just to show you an idea.
+- **Private by default.** No account, no API key, no analytics.
 
 [Releases](https://github.com/MarkwRowe/cutnote/releases) · [Source ZIP](https://github.com/MarkwRowe/cutnote/archive/refs/heads/main.zip) · [Agent setup](AGENTS.md) · [MIT license](LICENSE)
 
@@ -39,11 +44,18 @@ Open [127.0.0.1:47892](http://127.0.0.1:47892/) in a desktop browser with H.264 
 2. **Find the moment.** Space plays or pauses. Use the arrows to step one timeline frame, Shift + arrow for one second, or scroll on the timeline. Click the timecode to enter seconds, `MM:SS.FF` or `HH:MM:SS.FF`. For long videos, zoom into the timeline with **+** for finer navigation. At 60 fps, `00:04.30` is 4.5 seconds.
 3. **Point to a change.** Draw a box on the paused video or press **N** for the whole picture. Drag the timeline to select a range. Drawing pins the current frame. Click **Use range** to bring back a qualifying selection. Esc clears the selection.
 4. **Write or dictate** your note. Press **Ctrl + Enter** to save it. Select **Remember style** for reusable preferences. Resolving a note keeps its saved preference until you uncheck it.
-5. **Save round → Copy prompt** collects the library into a single request. Paste it into a local editing agent to ask for a revised preview. The agent needs access to the referenced files. Cutnote sends nothing automatically.
+5. **Save round → Copy prompt.** The round includes this video only. Paste the prompt into an editing AI that can read files on this computer, like Claude Code. Cutnote sends nothing automatically.
+6. **Watch the draft.** When the AI finishes, its draft appears in Cutnote. Switch between **Original** and **Draft**, untick anything you don't want, then choose **Keep**. Add more notes and save another round, or export.
 
 | Select a range and leave feedback | Check the output before exporting |
 | --- | --- |
 | [![Timeline range with a caption note](docs/range.png)](docs/range.png) | [![Portrait export settings](docs/export.png)](docs/export.png) |
+
+## Drafts: review before rendering
+
+An editing AI replies to a round with `Draft.json`, a list of changes on the original timeline. Cutnote can play cuts, mutes, volume changes, zooms, on-screen text, attached images, outlines, blurs and simple looks. The preview uses the same pictures and zoom math as the export, so what you approve is what you get.
+
+Nothing is encoded until you choose **Export**. Changes a draft can't describe, like new footage, motion tracking or music, are listed as not done and need a separate editor.
 
 ## Suggested note prompts
 
@@ -56,7 +68,7 @@ Cutnote samples nearby frames or points across the selection in the browser. It 
 Pause at a frame, select a time range or draw a box. Click **Add image**, drop a picture into Cutnote, or paste with **Ctrl+V** or **⌘V**. You can also attach the image first and then draw the box. If you drew inside a selected time range, click **Use range** to keep both the box and the range.
 
 - **Reference** shows the editor what you mean. For example, attach a screenshot of a highlight and write “Match this glow around the sword.”
-- **Use in video** tells the editor to use the actual picture. The first such image previews inside the box while paused. Add any timing or animation instructions, then save the note. The editor applies the request in the next pass. Cutnote’s direct MP4 export leaves note images out.
+- **Use in video** tells the editor to use the actual picture. The first such image previews inside the box while paused. Add any timing or animation instructions, then save the note. Your editor applies it in the next draft. A draft can place it in the video.
 
 Click a thumbnail for a larger view. Use the pencil to change an attachment or remove it with **×**. You can save an image without text. Each note accepts up to eight still PNG, JPEG or WebP images, up to 12 MiB and 25 megapixels each.
 
@@ -64,14 +76,15 @@ Images are copied locally when attached, including in drafts. Removing an attach
 
 ## What gets exported?
 
-**Cut** and **Mute** apply to the selected range. **Export → Export MP4** writes a new 60 fps H.264 video in landscape (1920 × 1080) or portrait (1080 × 1920) with AAC when the clip has audio. Low frame rates use repeated frames. Your original is preserved. Notes, boxes, guides, playback speed and the preview speaker switch stay out of the export. Creative requests like new captions and zooms need a separate editing pass.
+The **Cut** and **Mute** buttons add notes for your editor. After you keep a draft, **Export → Export MP4** applies its changes and writes a new 60 fps H.264 video in landscape (1920 × 1080) or portrait (1080 × 1920) with AAC when the clip has audio. Low frame rates use repeated frames. Your original is preserved. Notes, boxes, guides, playback speed and the preview speaker switch stay out of the export.
 
 ## Local files and privacy
 
 By default the app saves data under `.cutnote` in your home folder. Use **Editing style → Open workspace** to find it. Set `CUTNOTE_ROOT` before launching for a separate library. Use one server per workspace.
 
 - `Library/` holds imported copies, previews and per-clip state. Allow space for a copy, a possible playback conversion and your export.
-- `Review.md` and `Review.json` describe the current library. **Save round** freezes those files under `Rounds/`. Each round includes **all clips, resolved notes and absolute paths**. Check the contents before sharing. A round references the media on your computer.
+- `Rounds/` has one folder per saved round, for **one video**. `Review.md` has its open notes, the video's path on this computer and your saved style. `Review.json` also includes that video's resolved notes. Check the contents before sharing.
+- `Review.md` in the main folder only lists your videos.
 - `Editing style.md` is regenerated from saved preferences. Submitted notes live on disk and unsaved drafts live in that browser profile.
 - `Exports/` contains videos. Optional dictation runs locally with a 60 MB English model. Temporary dictation audio is removed after processing.
 

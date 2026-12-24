@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="/ui/assist.css" />
     <script src="/ui/suggestions.js" defer></script>
     <script src="/ui/app.js" defer></script>
+    <script src="/ui/draft.js" defer></script>
     <script src="/ui/assist.js" defer></script>
     <script src="/ui/pair.js" defer></script>
   </head>
@@ -31,7 +32,7 @@
         title="Keyboard shortcuts (?)"
       ></button>
       <button class="border" id="phoneBtn" data-icon="smartphone" title="Take notes from your phone">Phone</button>
-      <button class="border" id="batch" data-icon="files">Export notes</button>
+      <button class="border" id="batch" data-icon="files" title="Save this video’s open notes for your editor">Save round</button>
       <button class="primary" id="export" data-icon="arrow-up-right" hidden>
         Export
       </button>
@@ -98,7 +99,8 @@
         </div>
         <div id="stage">
           <div id="screen">
-            <video id="v" preload="auto" playsinline></video>
+            <div id="pic"><video id="v" preload="auto" playsinline></video><div id="under"></div></div>
+            <div id="over"></div>
             <div id="safebox" hidden></div>
             <div id="marks"></div>
             <div id="selection" hidden></div>
@@ -187,6 +189,7 @@
             title="New note (N)"
           ></button>
         </div>
+        <section id="draft" aria-label="Draft edit" hidden></section>
         <div class="tabs">
           <button class="on" data-filter="all">All</button
           ><button data-filter="open">Open</button
@@ -328,6 +331,7 @@
           <div id="strip"></div>
           <canvas id="wave"></canvas>
           <div id="edits"></div>
+          <div id="draftMarks"></div>
           <div id="span" hidden></div>
           <div id="flags"></div>
           <div id="head"></div>

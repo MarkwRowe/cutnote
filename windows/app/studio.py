@@ -31,7 +31,7 @@ from settings import DATA, MODEL
 APP = Path(__file__).resolve().parent
 if not (APP / "engine").is_dir():
     sys.path.append(str(APP.parents[1]))  # Running from the source tree.
-from engine import actions, brain, models as ai, phone as phones, styles  # noqa: E402
+from engine import actions, brain, draft, models as ai, phone as phones, rounds, styles  # noqa: E402
 
 LIB = DATA / "Library"
 OUT = DATA / "Exports"
@@ -416,97 +416,23 @@ def review_images(clips, folder):
                 if not source.is_file():
                     image.update(missing=True, path=str(source), relativePath=None)
                     continue
-                if folder:
-                    source = reference_path(LIB / clip["id"], image["file"])
-                    dest = folder / "References" / source.name
-                    if not dest.exists():
-                        dest.parent.mkdir(exist_ok=True)
-                        shutil.copyfile(source, dest)
-                    source = dest
-                image["path"] = str(source)
-                image["relativePath"] = source.relative_to(folder or DATA).as_posix()
+                source = reference_path(LIB / clip["id"], image["file"])
+                dest = folder / "References" / source.name
+                if not dest.exists():
+                    dest.parent.mkdir(exist_ok=True)
+                    shutil.copyfile(source, dest)
+                image["path"] = str(dest)
+                image["relativePath"] = dest.relative_to(folder).as_posix()
 
 
-def snapshot(folder=None):
+def snapshot():
+    """Refresh the workspace's style file and video list. Notes are only written per video, in rounds."""
     clips = docs()
-    review_images(clips, folder)
-    rules = list(
-        dict.fromkeys(
-            n["text"]
-            for c in clips
-            for n in c["notes"]
-            if n["remember"] and n["text"].strip()
-        )
-    )
-    manual = get(DATA / "style.json", {"text": ""})
-    style = (
-        "# Editing preferences\n\n"
-        + manual["text"]
-        + "\n\n"
-        + "\n".join("- " + x for x in rules)
-    )
-    put(DATA / "Editing style.md", style)
-    text = [
-        "# Cutnote review",
-        datetime.now().isoformat(timespec="seconds"),
-        "",
-        "Timecodes are [HH:]MM:SS.FF at 60 fps on the original clip. Range ends are inclusive. Areas use normalized output canvas coordinates from the top left. Review notes are creative requests for the next pass. Keep annotations out of the final video.",
-        "",
-        style.replace("# Editing", "## Editing"),
-    ]
-    for c in clips:
-        text += [
-            "",
-            "## " + c["title"],
-            str(LIB / c["id"] / c["original"]),
-            f"Canvas {canvas(c)[0]} × {canvas(c)[1]}. Framing {c['layout']}, position {c['pan']}%.",
-            "",
-        ]
-        for e in c["edits"]:
-            text.append(f"- Timeline {e['kind']} {tc(e['a'])} – {tc(e['b'])}")
-        for n in sorted(c["notes"], key=lambda v: v["a"]):
-            span = tc(n["a"]) + (" – " + tc(n["b"]) if n["b"] > n["a"] else "")
-            reg = n["rect"]
-            area = (
-                "full frame"
-                if not reg
-                else "x, y, width, height = " + ", ".join(f"{x:.1%}" for x in reg)
-            )
-            if n.get("frame", n["a"]) != n["a"]:
-                area += " · marked at " + tc(n["frame"])
-            text += [
-                "",
-                f"- [{'x' if n['done'] else ' '}] **{span}** · {n['tag']} · {area}"
-                + (" · reusable" if n["remember"] else ""),
-            ]
-            if n["text"]:
-                text.append("  " + n["text"].replace("\n", "\n  "))
-            for i, image in enumerate(n.get("images", []), 1):
-                purpose = IMAGE_ROLES[image["role"]]
-                text.append(
-                    f"  - {purpose} {i}: the image file is missing"
-                    if image.get("missing")
-                    else f"  - [{purpose} {i}]({image['relativePath']})"
-                )
-    dest = folder or DATA
-    put(dest / "Review.md", "\n".join(text) + "\n")
-    put(
-        dest / "Review.json",
-        dict(
-            fps=60,
-            style=manual["text"],
-            preferences=rules,
-            clips=[
-                {
-                    **{k: v for k, v in c.items() if k != "peaks"},
-                    "aspect": c.get("aspect", "9:16"),
-                    "output": dict(width=canvas(c)[0], height=canvas(c)[1], fps=60),
-                    "path": str(LIB / c["id"] / c["original"]),
-                }
-                for c in clips
-            ],
-        ),
-    )
+    manual, remembered = rounds.preferences(sys.modules[__name__], clips)
+    put(DATA / "Editing style.md", "\n".join(["# Editing preferences", "", manual, "", *("- " + x for x in remembered)]) + "\n")
+    put(DATA / "Review.md", rounds.index(sys.modules[__name__], clips))
+    put(DATA / "Review.json", dict(videos=[
+        dict(id=c["id"], title=c["title"], open=sum(not n["done"] for n in c["notes"])) for c in clips]))
 
 
 LOOKS = {"none":"", "mono":",hue=s=0", "vivid":",eq=saturation=1.35:contrast=1.08", "mirror":",hflip"}
@@ -563,10 +489,15 @@ def update(doc, data):
     )
 
 
+def timeline(doc):
+    """Timeline edits plus the changes kept from an AI draft."""
+    return doc["edits"] + doc.get("draft", [])
+
+
 def keep(doc):
     a = 0
     seg = []
-    for e in sorted(doc["edits"], key=lambda x: x["a"]):
+    for e in sorted(timeline(doc), key=lambda x: x["a"]):
         if e["kind"] == "cut":
             if e["a"] > a:
                 seg.append((a, e["a"]))
@@ -598,6 +529,11 @@ def job(target, *args):
 
 
 def export(j, doc, dest=OUT):
+    with tempfile.TemporaryDirectory() as art:
+        return render(j, doc, Path(art), dest)
+
+
+def render(j, doc, art, dest):
     width, height = canvas(doc)
     spans = keep(doc)
     if not spans:
@@ -627,7 +563,7 @@ def export(j, doc, dest=OUT):
     ]
     # Keep approved video and AAC packets untouched for conforming clips.
     if (
-        not doc["edits"] and doc.get("look","none")=="none"
+        not timeline(doc) and doc.get("look","none")=="none"
         and (doc["width"], doc["height"], doc["fps"], doc["codec"], doc["audio"])
         == (width, height, 60, "h264", "aac")
         and doc.get("square", True)
@@ -654,15 +590,28 @@ def export(j, doc, dest=OUT):
                 + str(doc["frames"] * 800)
                 + ",asetnsamples=n=800:p=1"
             )
-            for e in doc["edits"]:
-                if e["kind"] == "mute":
-                    af += f",volume=0:enable='between(n,{e['a']},{e['b']})'"
+            for e in timeline(doc):
+                if e["kind"] in ("mute", "volume"):
+                    level = e["amount"] / 100 if e["kind"] == "volume" else 0
+                    af += f",volume={level:g}:enable='between(n,{e['a']},{e['b']})'"
             fc.append(af + "[a0]")
         # Both streams select the same frame indices.
         expr = "+".join(f"between(n,{a},{b - 1})" for a, b in spans)
-        fc.append(
-            f"[v0]select='{expr}',setpts=N/(60*TB),{SQUARE},{zoom},setsar=1,format=yuv420p[vid]"
-        )
+        changes = doc.get("draft", [])
+        if draft.visual(changes):
+            fc.append(f"[v0]{SQUARE},{zoom},setsar=1,format=yuv420p[c0]")
+            steps, last, layers = draft.video(changes, (width, height), "c0", 1)
+            for i, e in enumerate(layers):
+                data, (x, y, _, _) = rounds.layer_png(sys.modules[__name__], doc, e)
+                (art / f"{i}.png").write_bytes(data)
+                cmd += ["-i", f"{i}.png"]
+                steps = [s.replace(f"@X{i}@", f"{x}:{y}") for s in steps]
+            fc += steps
+            fc.append(f"[{last}]select='{expr}',setpts=N/(60*TB),setsar=1,format=yuv420p[vid]")
+        else:
+            fc.append(
+                f"[v0]select='{expr}',setpts=N/(60*TB),{SQUARE},{zoom},setsar=1,format=yuv420p[vid]"
+            )
         if audio:
             fc.append(
                 "[a0]asplit="
@@ -703,6 +652,7 @@ def export(j, doc, dest=OUT):
                 cmd + ["-movflags", "+faststart", temp],
                 stdout=sp.PIPE,
                 stderr=err,
+                cwd=art,
                 **silent,
             ) as p:
                 for raw in p.stdout:
@@ -940,18 +890,71 @@ def style():
 
 @app.post("/api/round")
 def round_notes():
-    if request.json.get("confirmed") is not True:
+    """Save a round for one video. Other videos' notes never go along."""
+    data = request.json or {}
+    if data.get("confirmed") is not True:
         abort(400)
     with lock:
-        folder = ROUNDS / stamp()
+        doc = get(locate(str(data.get("clip") or "")) / "clip.json")
+        clips = docs()
+        folder = ROUNDS / rounds.folder_name(doc, stamp())
         folder.mkdir()
+    try:
+        return {"path": str(rounds.write(sys.modules[__name__], doc, clips, folder))}
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+@app.get("/api/draft/<id>")
+def draft_state(id):
+    """A new draft from an editing AI, if there is one that was not kept or skipped yet."""
+    doc = get(locate(id) / "clip.json")
+    found = rounds.find(sys.modules[__name__], doc)
+    if not found or found[2] == doc.get("draftSeen"):
+        return dict(key=None)
+    if found[2] == request.args.get("have"):
+        return dict(key=found[2], same=True)
+    result = rounds.load(sys.modules[__name__], doc, found)
+    if "edits" in result:
+        result["edits"] = rounds.placed(sys.modules[__name__], doc, result["edits"])
+    return result
+
+
+@app.get("/api/kept/<id>")
+def draft_kept(id):
+    doc = get(locate(id) / "clip.json")
+    return dict(edits=rounds.placed(sys.modules[__name__], doc, doc.get("draft", [])))
+
+
+@app.get("/api/layer/<id>/<which>/<int:i>.png")
+def draft_layer(id, which, i):
+    doc = get(locate(id) / "clip.json")
+    edits = doc.get("draft", [])
+    if which != "kept":
+        found = rounds.find(sys.modules[__name__], doc)
+        if not found or found[2] != which:
+            abort(404)
+        edits = rounds.load(sys.modules[__name__], doc, found).get("edits", [])
+    if i >= len(edits) or edits[i]["kind"] not in draft.LAYERS:
+        abort(404)
+    return send_file(io.BytesIO(rounds.layer_png(sys.modules[__name__], doc, edits[i])[0]), mimetype="image/png")
+
+
+@app.post("/api/draft/<id>")
+def draft_settle(id):
+    """Keep the chosen changes, skip the draft or clear what was kept. Nothing renders here."""
+    with lock:
+        p = locate(id) / "clip.json"
+        doc = get(p)
+        rounds.settle(sys.modules[__name__], doc, request.json or {})
+        doc["version"] += 1
+        put(p, doc)
         try:
             snapshot()
-            snapshot(folder)
         except Exception:
-            shutil.rmtree(folder, ignore_errors=True)
-            raise
-        return {"path": str(folder / "Review.md")}
+            logging.exception("Review refresh failed after a draft")
+        return dict(clip={k: v for k, v in doc.items() if k != "peaks"})
 
 
 @app.post("/api/voice")

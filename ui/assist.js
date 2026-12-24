@@ -37,7 +37,7 @@
     const steps = plan.steps || [];
     const count = (list) => list.reduce((n, s) => n + s.notes.length, 0);
     let html =
-      '<p class="subtle">These notes are for your editor. Cutnote never changes the video.</p>';
+      '<p class="subtle">These notes are for your editor. Your original video never changes.</p>';
     for (const q of plan.questions || [])
       html += '<p class="askWarn">' + icon("circle-help") + esc(q) + "</p>";
     for (const t of plan.tips || [])
@@ -188,11 +188,9 @@
 
   // AI help: mainly an AI in the person's own browser; a model server is optional.
   const message = (link) =>
-    "Open this page in my browser: " + link + "\n\n" +
-    "It’s Cutnote, where I keep notes for my video editor. Follow the steps on the page. " +
-    "Open “" + (c ? c.title : "my video") + "”, look at the frames, and add notes for: " +
-    "[what you want, for example “make it feel like a Big challenge video” or “mark every slow part”]. " +
-    "Only add notes. When you’re done, tell me how many you added.";
+    "Open " + link + (c ? "&clip=" + c.id : "") + " in my browser and add notes to this video" +
+    (c ? " (“" + c.title + "”)" : "") + " for: " +
+    "[what you want, for example “mark every slow part”]. Follow the page, and only add notes.";
 
   function serverFields(s) {
     return (
@@ -250,11 +248,12 @@
   function showAI(page, s, open = false) {
     let html =
       "<p>Let an AI that can use your browser take notes for you, like Claude in Chrome or ChatGPT Atlas. " +
-      "It uses its own model, and your video never leaves this computer.</p>" +
-      '<p class="subtle">The AI looks at still frames, your earlier notes and your editing style, then picks from fixed choices. ' +
-      "Cutnote writes every note, so a small, fast model leaves the same notes as a large one.</p>";
+      "Cutnote sends nothing to the AI itself. The AI sees the frames and notes on the page and may send them to its own service, " +
+      "so use one you trust with your footage.</p>" +
+      '<p class="subtle">The link opens this video only. The AI looks at still frames, its notes and your editing style, then adds all its notes at once. ' +
+      "Check the notes before you rely on them.</p>";
     html += page.on
-      ? '<label class="field">Message for your AI<textarea id="agentPrompt" class="style" rows="7"></textarea></label>' +
+      ? '<label class="field">Message for your AI<textarea id="agentPrompt" class="style" rows="4"></textarea></label>' +
         '<p class="subtle">Change the part in brackets, then paste it into the AI. The link works in a browser on this computer for 30 minutes.</p>' +
         '<div class="row"><button id="agentOff" class="border">Turn off</button><button id="agentNew" class="border">' + icon("rotate-cw") +
         'New link</button><span class="grow"></span><button id="agentCopy" class="primary">' + icon("copy") + "Copy message</button></div>"

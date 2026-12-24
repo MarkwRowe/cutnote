@@ -50,7 +50,7 @@ async function api(path, data) {
 function show(id) {
   for (const s of ["join", "home", "clip"]) $(s).hidden = s !== id;
   $("back").hidden = id !== "clip";
-  $("send").hidden = id === "join";
+  $("send").hidden = id !== "clip";
   if (id !== "clip") {
     v.pause();
     $("heading").textContent = "Cutnote";
@@ -445,13 +445,13 @@ $("styleBtn").onclick = async () => {
 $("send").onclick = () => {
   sheet(
     "Send to your editor?",
-    "<p>Cutnote collects every note into a review round on your computer, with a prompt your editor or editing AI can follow.</p>" +
+    "<p>Cutnote saves this video’s open notes as a round on your computer, ready for your editor or editing AI.</p>" +
       '<div class="actions"><button id="cancelSend" class="ghost">Not yet</button><button id="confirmSend" class="primary">Send</button></div>',
   );
   $("cancelSend").onclick = closeSheet;
   $("confirmSend").onclick = async () => {
     try {
-      await api("/api/round", { confirmed: true });
+      await api("/api/round", { confirmed: true, clip: clip.id });
       closeSheet();
       toast("Saved for your editor on your computer");
     } catch (e) {

@@ -170,7 +170,7 @@ class ReviewTests(unittest.TestCase):
         result = self.post("save/" + cid, json=clip)
         self.assertEqual(result.status_code, 200, result.data)
         clip["version"] = result.json["version"]
-        review = Path(self.post("round", json={"confirmed":True}).json["path"])
+        review = Path(self.post("round", json={"confirmed": True, "clip": cid}).json["path"])
         meta = json.loads(review.with_suffix(".json").read_text("utf8"))
         first, second = next(x for x in meta["clips"] if x["id"] == cid)["notes"]
         self.assertEqual(first["frame"], 14)
@@ -180,13 +180,86 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(ref["role"], "insert")
         frozen = review.parent / ref["relativePath"]
         self.assertEqual(str(frozen), ref["path"])
-        self.assertIn(f"[Use in video 1]({ref['relativePath']})", review.read_text("utf8"))
-        self.assertIn("[Visual reference 1]", review.read_text("utf8"))
-        self.assertIn(f"Library/{cid}/References/", app.read_private(app.DATA / "Review.md"))
+        self.assertIn(f"place this image in the video: {ref['relativePath']}", review.read_text("utf8"))
+        self.assertIn("reference only: References/", review.read_text("utf8"))
         clip["notes"] = []
         self.assertEqual(self.post("save/" + cid, json=clip).status_code, 200)
         (app.LIB / cid / "References" / image["file"]).unlink()
         self.assertEqual(frozen.read_bytes(), data)
+
+    def test_round_is_one_video(self):
+        first, second = self.sample(), self.sample(False)
+        note = dict(b=0, frame=0, rect=None, tag="General", remember=False, images=[])
+        first["notes"] = [dict(note, id="n1", a=0, text="Already fixed", done=True),
+                          dict(note, id="n2", a=5, b=5, frame=5, text="Only for the first", done=False)]
+        second["notes"] = [dict(note, id="n3", a=0, text="Only for the second", done=False)]
+        for clip in (first, second):
+            self.assertEqual(self.post("save/" + clip["id"], json=clip).status_code, 200)
+        self.assertEqual(self.post("round", json={"confirmed": True}).status_code, 404)
+        path = Path(self.post("round", json={"confirmed": True, "clip": first["id"]}).json["path"])
+        text = path.read_text("utf8")
+        self.assertIn("2. 00:00.05 [General]: Only for the first", text)  # The number on screen.
+        for other in ("Only for the second", "Already fixed", second["id"]):
+            self.assertNotIn(other, text)
+        self.assertNotIn("Only for the second", path.with_suffix(".json").read_text("utf8"))
+        self.assertLess(len(text), 2600)
+        with Image.open(path.with_name("Notes.jpg")) as sheet:
+            self.assertLess(max(sheet.size), 500)  # One open note, one small frame.
+        for name in ("Review.md", "Review.json"):
+            index = app.read_private(app.DATA / name) if hasattr(app, "read_private") else (app.DATA / name).read_text("utf8")
+            self.assertNotIn("Only for the", index)
+
+    def test_draft_plays_before_rendering(self):
+        clip = self.sample()
+        cid = clip["id"]
+        clip["notes"] = [dict(id=f"d{i}", a=i, b=i, frame=i, rect=None, tag="General", text=str(i),
+                              done=False, remember=False, images=[]) for i in range(3)]
+        self.post("save/" + cid, json=clip)
+        folder = Path(self.post("round", json={"confirmed": True, "clip": cid}).json["path"]).parent
+        state = lambda have="": self.client.get(f"/api/draft/{cid}?have={have}", base_url=app.URL).json
+        self.assertEqual(state(), {"key": None})
+        (folder / "Draft.json").write_text('{"edits":[{"do":"cut","from":0,"to":99}]}', "utf8")
+        self.assertIn("past the end", state()["error"])
+        self.assertIn("edit 1", (folder / "Draft.error.txt").read_text("utf8"))
+        edits = [
+            {"do": "zoom", "from": 0.5, "to": 0.9, "box": [25, 25, 50, 50], "amount": 2, "note": 2},
+            {"do": "cut", "from": 0, "to": "00:00.09", "note": 1},
+            {"do": "mute", "from": 0.5, "to": 1, "note": 3},
+            {"do": "text", "from": 0.2, "to": 0.4, "text": "Hello there", "color": "red", "note": 3},
+            {"do": "blur", "from": 0.2, "to": 0.4, "box": [0, 0, 30, 30]},
+            {"do": "outline", "from": 0.2, "to": 0.4, "box": [60, 60, 30, 30]},
+            {"do": "look", "from": 0.5, "to": 0.9, "look": "mono"},
+        ]
+        (folder / "Draft.json").write_text(json.dumps({"edits": edits, "skipped": [{"note": 2, "why": "part"}]}), "utf8")
+        new = state()
+        self.assertFalse((folder / "Draft.error.txt").exists())
+        self.assertEqual([e["kind"] for e in new["edits"]][0], "cut")  # In time order.
+        self.assertEqual(new["skipped"][0]["note"], "d1")
+        self.assertTrue(state(new["key"])["same"])
+        i = next(i for i, e in enumerate(new["edits"]) if e["kind"] == "text")
+        with self.client.get(f"/api/layer/{cid}/{new['key']}/{i}.png", base_url=app.URL) as shown:
+            self.assertEqual(shown.mimetype, "image/png")
+        self.assertEqual(self.post("draft/" + cid, json={"key": "old", "keep": [0]}).status_code, 400)
+        mute = next(i for i, e in enumerate(new["edits"]) if e["kind"] == "mute")
+        keep = [i for i in range(len(edits)) if i != mute]
+        saved = self.post("draft/" + cid, json={"key": new["key"], "keep": keep})
+        self.assertEqual(saved.status_code, 200, saved.data)
+        # Note 1 is solved. Note 2 was partly skipped by the AI and one change for note 3 was not kept.
+        self.assertEqual([n["done"] for n in saved.json["clip"]["notes"]], [True, False, False])
+        self.assertEqual(state(), {"key": None})
+        self.assertEqual(len(self.client.get("/api/kept/" + cid, base_url=app.URL).json["edits"]), 6)
+        out = app.OUT / self.finish(self.post("export/" + cid, json={}))
+        info = app.probe(out)
+        self.assertEqual((info["frames"], info["width"], info["height"], info["audio"]), (50, 1920, 1080, "aac"))
+        raw = app.run([app.FF, "-v", "error", "-i", out, "-vf", "select='eq(n,8)+eq(n,32)',scale=320:180",
+                       "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        early, late = app.np.frombuffer(raw, "u1").reshape(2, 180, 320, 3).astype(int)
+        self.assertGreater((early.max(2) - early.min(2)).mean(), 40)
+        self.assertLess((late.max(2) - late.min(2)).mean(), 12)  # Black and white while the look runs.
+        again = Path(self.post("round", json={"confirmed": True, "clip": cid}).json["path"]).read_text("utf8")
+        self.assertIn('{"do":"cut","from":"00:00.00","to":"00:00.09"}', again)
+        cleared = self.post("draft/" + cid, json={"clear": True})
+        self.assertEqual(cleared.json["clip"]["draft"], [])
 
     def test_invalid_images(self):
         clip = self.sample()
@@ -228,7 +301,7 @@ class ReviewTests(unittest.TestCase):
         result = self.post(route, json=clip)
         self.assertEqual(result.status_code, 200, result.data)
         self.assertEqual(self.post(route, json=clip).status_code, 409)
-        review = Path(self.post("round", json={"confirmed":True}).json["path"])
+        review = Path(self.post("round", json={"confirmed": True, "clip": clip["id"]}).json["path"])
         self.assertIn("00:00.09", review.read_text("utf8"))
         snapshot = json.loads(review.with_suffix(".json").read_text("utf8"))
         self.assertEqual(snapshot["preferences"], ["Ease in"])
@@ -340,7 +413,7 @@ class ReviewTests(unittest.TestCase):
         clip["version"] = self.post("save/" + clip["id"], json=clip).json["version"]
         (app.LIB / clip["id"] / "References" / image["file"]).unlink()
         self.assertEqual(self.post("save/" + clip["id"], json=clip).status_code, 200)
-        saved = self.post("round", json={"confirmed": True})
+        saved = self.post("round", json={"confirmed": True, "clip": clip["id"]})
         self.assertEqual(saved.status_code, 200, saved.data)
         self.assertIn("image file is missing", Path(saved.json["path"]).read_text("utf8"))
         path = app.LIB / clip["id"] / "clip.json"
@@ -425,7 +498,7 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(accepted["clip"]["notes"][-1]["text"], "Cut this section.")
             self.assertEqual(send("/api/remove/%s/%s" % (clip["id"], note["id"])).status_code, 200)
             mark = app.phone.revision
-            self.assertEqual(send("/api/round", json={"confirmed": True}).status_code, 200)
+            self.assertEqual(send("/api/round", json={"confirmed": True, "clip": clip["id"]}).status_code, 200)
             self.assertGreater(app.phone.revision, 0)
             self.assertEqual(mark, app.phone.revision)
         finally:
@@ -445,11 +518,11 @@ class ReviewTests(unittest.TestCase):
             self.assertEqual(web.get("/agent", base_url=url).status_code, 401)
             self.assertEqual(web.get("/start?code=wrong", base_url=url).status_code, 403)
             code = state["link"].split("code=")[1]
-            joined = web.get("/start?code=" + code, base_url=url)
-            self.assertEqual((joined.status_code, joined.headers["Location"]), (303, "/agent"))
+            joined = web.get("/start?code=" + code + "&clip=" + clip["id"], base_url=url)
+            self.assertEqual((joined.status_code, joined.headers["Location"]), (303, "/agent/" + clip["id"]))
             self.assertEqual(app.phone.app.test_client().get("/start?code=" + code, base_url=url).status_code, 403)
             home = web.get("/agent", base_url=url).get_data(as_text=True)
-            self.assertIn("How to help", home)
+            self.assertIn("Choose a video", home)
             self.assertIn('/agent/%s"' % clip["id"], home)
             page = web.get("/agent/" + clip["id"], base_url=url).get_data(as_text=True)
             token = page.split('name="token" value="')[1].split('"')[0]
@@ -458,6 +531,13 @@ class ReviewTests(unittest.TestCase):
                     self.assertEqual(shot.mimetype, "image/jpeg")
                     picture = Image.open(BytesIO(shot.data))
                     self.assertGreater(picture.size[0], picture.size[1])  # The sample clip is wide (16:9).
+            bulk = "00:00.10 B2: Blur the name\n- 0.5-0.7: Cut this pause"
+            sent = lambda lines: web.post("/agent/%s/notes" % clip["id"], base_url=url, data={"token": token, "lines": lines})
+            bad = sent(bulk + "\n0.1 Z9: Nowhere\n99: Too late")
+            self.assertEqual(bad.status_code, 400)
+            for hint in ("Line 3", "Line 4", "Blur the name"):
+                self.assertIn(hint, bad.get_data(as_text=True))
+            self.assertIn("Added 2 notes", sent(bulk).get_data(as_text=True))
             form = {"start": "00:00.20", "end": "00:00.40", "change": "mask:blur", "where": "B2", "text": "the logo"}
             self.assertEqual(web.post("/agent/%s/note" % clip["id"], base_url=url, data=form).status_code, 403)
             added = web.post("/agent/%s/note" % clip["id"], base_url=url, data=dict(form, token=token))

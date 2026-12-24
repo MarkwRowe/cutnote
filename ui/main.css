@@ -460,7 +460,7 @@ video {
 }
 .tabs button.on {
   color: var(--mint);
-  border-color: var(--mint);
+  border-color: transparent transparent var(--mint);
   background: none;
 }
 #notes {

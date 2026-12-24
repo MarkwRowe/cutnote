@@ -491,9 +491,10 @@ async function select(x) {
     $("blank").hidden = false;
     $("screen").hidden = true;
     $("notes").innerHTML =
-      '<div class="intro"><strong>Mark a moment</strong>Pause and draw a box, or drag across the timeline.<strong>Leave a note</strong>Type a change and press Ctrl + Enter to save it.<strong>Export notes</strong>Collect your notes and get a prompt for your editor.</div>';
+      '<div class="intro"><strong>Mark a moment</strong>Pause and draw a box, or drag across the timeline.<strong>Leave a note</strong>Type a change and press Ctrl + Enter to save it.<strong>Save a round</strong>Get a short prompt for your editor. Its draft plays here before anything is rendered.</div>';
     clips();
     status();
+    $("draft").hidden = true;
     return;
   }
   c = x;
@@ -538,6 +539,7 @@ async function select(x) {
   timeline();
   display();
   status();
+  draftEdits.open();
 }
 function fit() {
   const [width, height] = output();
@@ -678,8 +680,11 @@ function refreshIdeas() {
     image: images.find((x) => x.role === "insert")?.role ?? images[0]?.role,
   });
 }
+// Earlier timeline edits plus the draft being previewed.
+const timelineEdits = () => c.edits.concat(draftEdits.active());
 function display() {
   if (!c) return;
+  draftEdits.display();
   refreshIdeas();
   if (document.activeElement !== $("cursor")) $("cursor").value = tc(f);
   $("head").style.left = pos(f);
@@ -690,12 +695,12 @@ function display() {
     lastAt = at;
     label("at", "clock-3", at);
   }
-  const effective = c.edits.filter((e) => e.a <= f && f <= e.b);
+  const effective = timelineEdits().filter((e) => e.a <= f && f <= e.b);
   const cut = effective.some((e) => e.kind === "cut"),
     silent = effective.some((e) => e.kind === "mute");
   v.muted = muted || silent || cut;
-  $("cutlabel").hidden = !effective.length;
-  if (effective.length)
+  $("cutlabel").hidden = !cut && !silent;
+  if (cut || silent)
     $("cutlabel").textContent = cut ? "Cut from export" : "Muted";
   const marks =
     !rect && v.paused
@@ -750,7 +755,7 @@ function tick() {
     b = loop && r ? r.b : c.frames - 1;
   if (loop && (next > b || next < a)) next = a;
   function skip(x) {
-    for (const e of c.edits
+    for (const e of timelineEdits()
       .filter((x) => x.kind === "cut")
       .sort((x, y) => x.a - y.a))
       if (e.a <= x && x <= e.b) x = e.b + 1;
@@ -1362,7 +1367,7 @@ function change(next, stack = undo) {
   edits();
   persist();
 }
-// Cutnote takes notes for the editor and never edits the video itself.
+// These buttons leave notes. Edits arrive as drafts from an editing AI (see draft.js).
 const quick = {
   cut: ["Timing", "Cut this section."],
   mute: ["Audio", "Mute this section."],
@@ -1480,29 +1485,17 @@ on("batch", async () => {
     if (attaching) return toast("Wait for the images to finish attaching.");
     if (voice) return toast("Finish dictation first.");
     await flush();
-    const drafts = lib.clips.filter((x) => {
-      const d = JSON.parse(sessionStorage.getItem("draft:" + x.id) || "{}");
-      return d.text?.trim() || d.images?.length;
-    });
-    if (drafts.length)
-      return toast("Save or clear the draft in " + drafts[0].title + " first.");
-    const count = lib.clips
-      .flatMap((x) => x.notes)
-      .filter((n) => !n.done).length;
-    if (!confirm("Export an unencrypted copy of all notes, paths and references to the Rounds folder?")) return;
-    const { path } = await api("round", {confirmed:true});
-    const prompt =
-      "Apply the " +
-      count +
-      " open notes and timeline edits from my Cutnote round in one pass. Follow the saved editing preferences and show me a preview before the final export. Use the adjacent Review.json for exact frames, areas and attached images. Follow each image’s role. Treat references as examples and use inserts in the video.\n" +
-      path;
+    const d = JSON.parse(sessionStorage.getItem(draftKey()) || "{}");
+    if (d.text?.trim() || d.images?.length) return toast("Save or clear your draft note first.");
+    const count = c.notes.filter((n) => !n.done).length;
+    if (!confirm("Save an unencrypted copy of this video’s notes, path and images to the Rounds folder?")) return;
+    label("batch", "files", "Saving…");
+    const { path } = await api("round", { clip: c.id, confirmed: true });
+    const prompt = "Edit my video from this Cutnote round. Read the file and follow it:\n" + path;
     modal(
       "Review round saved",
-      "<p>" +
-        count +
-        " open notes across " +
-        lib.clips.length +
-        ' clips. Paste this into a local editing agent to request the next pass. This round includes every clip’s notes, attached images and local paths. Nothing is sent automatically.</p><textarea readonly class="style" rows="6" id="prompt"></textarea><div class="row"><button id="openRound">' +
+      "<p><strong>" + esc(c.title) + "</strong> · " + count + (count === 1 ? " open note" : " open notes") +
+        '. Only this video is included.</p><p>Paste this into an editing AI that can read files on this computer. It sends back a draft that plays here, so you can check it before anything is rendered.</p><textarea readonly class="style" rows="4" id="prompt"></textarea><div class="row"><button id="openRound">' +
         icon("folder-open") +
         'Open rounds</button><span class="grow"></span><button class="primary" id="copy">' +
         icon("copy") +
@@ -1521,6 +1514,8 @@ on("batch", async () => {
     });
   } catch (e) {
     error(e);
+  } finally {
+    label("batch", "files", "Save round");
   }
 });
 async function job(title, route, data = {}) {
@@ -1583,10 +1578,10 @@ on("export", () => {
   );
   function updateSummary() {
     const other = lib.clips.find(x => x.id === $("append").value);
-    const frames = lengthOf(c.edits) + (other ? lengthOf(other.edits, other.frames) : 0);
-    const edits = c.edits.length + (other ? other.edits.length : 0);
+    const frames = lengthOf(timelineEdits()) + (other ? lengthOf(other.edits.concat(other.draft || []), other.frames) : 0);
+    const edits = timelineEdits().length + (other ? other.edits.length + (other.draft?.length || 0) : 0);
     $("exportSummary").textContent = tc(frames) + (other ? " · 2 clips" : " · 1 clip") +
-      " · " + edits + (edits === 1 ? " timeline edit." : " timeline edits.");
+      " · " + edits + (edits === 1 ? " change." : " changes.");
   }
   $("append").onchange = updateSummary;
   updateSummary();

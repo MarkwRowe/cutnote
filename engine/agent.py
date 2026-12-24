@@ -11,6 +11,8 @@ Nothing here edits or renders video.
 import html
 import io
 import re
+import tempfile
+from pathlib import Path
 from urllib.parse import quote
 
 from flask import Response, abort, redirect, request
@@ -160,11 +162,26 @@ def _font(size):
 
 def still(studio, doc, frame, width=FRAME_WIDTH):
     """The frame as it sits in the review canvas, so grid cells match note boxes."""
-    source = studio.locate(doc["id"]) / doc["playback"]
-    raw = studio.run([studio.FF, "-nostdin", "-v", "error", "-ss", f"{frame / FPS:.4f}", "-i", str(source),
-                      "-frames:v", "1", "-vf", "scale=trunc(iw*sar/2)*2:ih,setsar=1",
-                      "-f", "image2pipe", "-vcodec", "png", "-"])
-    picture = Image.open(io.BytesIO(raw)).convert("RGB")
+    return stills(studio, doc, [frame], width)[0]
+
+
+def stills(studio, doc, frames, width=FRAME_WIDTH):
+    """Several frames from one FFmpeg run. Starting FFmpeg is the slow part, not seeking."""
+    source = str(studio.locate(doc["id"]) / doc["playback"])
+    with tempfile.TemporaryDirectory() as folder:
+        cmd = [studio.FF, "-nostdin", "-v", "error"]
+        for frame in frames:
+            cmd += ["-threads", "1", "-ss", f"{frame / FPS:.4f}", "-i", source]
+        paths = [Path(folder) / f"{i}.bmp" for i in range(len(frames))]
+        for i, path in enumerate(paths):
+            cmd += ["-map", f"{i}:v:0", "-frames:v", "1", "-vf", "scale=trunc(iw*sar/2)*2:ih,setsar=1,scale=-2:'min(ih,1080)'", str(path)]
+        studio.run(cmd)
+        return [_fit(doc, path, width) for path in paths]
+
+
+def _fit(doc, path, width):
+    with Image.open(path) as shot:
+        picture = shot.convert("RGB")
     wide = doc.get("aspect") == "16:9"
     size = (width, round(width * 9 / 16)) if wide else (round(width * 9 / 16), width)
     scale = (min if doc.get("layout") == "fit" else max)(size[0] / picture.width, size[1] / picture.height)
@@ -222,7 +239,7 @@ def sheet(studio, doc):
         return Response(cached.read_bytes(), mimetype="image/jpeg")
     times = sheet_times(doc)
     wide = doc.get("aspect") == "16:9"
-    tiles = [still(studio, doc, f, 240 if wide else 220) for f in times]
+    tiles = stills(studio, doc, times, 240 if wide else 220)
     cols = min(4, len(tiles))
     tw, th = tiles[0].size
     board = Image.new("RGB", (cols * tw + (cols + 1) * 4, -(-len(tiles) // cols) * (th + 4) + 4), "#222")
@@ -240,6 +257,35 @@ def sheet(studio, doc):
     board.save(out, "JPEG", quality=75)
     cached.write_bytes(out.getvalue())
     return Response(out.getvalue(), mimetype="image/jpeg")
+
+
+def note_sheet(studio, doc, notes):
+    """The marked frame of each open note, numbered like the round and with its box.
+
+    notes: (number, note) pairs. Returns JPEG bytes."""
+    wide = doc.get("aspect") == "16:9"
+    cols = min(len(notes), 4 if wide else 5)
+
+    tiles = stills(studio, doc, [n.get("frame", n["a"]) for _, n in notes], 384 if wide else 400)
+    for shot, (number, n) in zip(tiles, notes):
+        draw, font = ImageDraw.Draw(shot), _font(16)
+        w, h = shot.size
+        if n["rect"]:
+            x, y, bw, bh = n["rect"]
+            box = (x * w, y * h, min(w - 1, (x + bw) * w), min(h - 1, (y + bh) * h))
+            draw.rectangle(box, outline="black", width=5)
+            draw.rectangle(box, outline="#ff8a50", width=3)
+        label = f"{number}  {tc(n.get('frame', n['a']))}"
+        area = draw.textbbox((6, 5), label, font=font)
+        draw.rectangle((area[0] - 4, area[1] - 3, area[2] + 4, area[3] + 3), fill="black")
+        draw.text((6, 5), label, fill="white", font=font)
+    tw, th = tiles[0].size
+    board = Image.new("RGB", (cols * (tw + 4) + 4, -(-len(tiles) // cols) * (th + 4) + 4), "#222")
+    for k, shot in enumerate(tiles):
+        board.paste(shot, (4 + k % cols * (tw + 4), 4 + k // cols * (th + 4)))
+    out = io.BytesIO()
+    board.save(out, "JPEG", quality=78)
+    return out.getvalue()
 
 
 # Pages.
@@ -287,6 +333,46 @@ def form(doc, token, start="", message=""):
 <textarea id="text" name="text" rows="2" cols="60"></textarea><br><button type="submit">Add note</button></form>"""
 
 
+def lines_form(doc, token, text="", message=""):
+    return f"""<form class="box" method="post" action="/agent/{doc['id']}/notes" id="many">
+{message}<input type="hidden" name="token" value="{token}">
+<label for="lines">One note per line: time, or start-end, then where if it matters, then what to change</label>
+<textarea id="lines" name="lines" rows="6" cols="70" placeholder="00:12.30 B2: Blur the username">{esc(text)}</textarea>
+<p><small>Examples: <span class="t">00:12.30-00:14.00 B2: Blur the username</span> or <span class="t">41: Cut this pause</span>.
+Where is a cell A1 to C3 (columns A to C from the left, rows 1 to 3 from the top), or top, middle, bottom, left, center, right.</small></p>
+<button type="submit">Add notes</button></form>"""
+
+
+def notes_from_lines(doc, text):
+    """Read "time[-end] [where]: change" lines. All or nothing, with every problem listed."""
+    names = {k.lower(): k for k in REGIONS}
+    notes, problems = [], []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"\s*(?:[-*]\s+)?([\d:.]+s?)(?:\s*[-–]\s*([\d:.]+s?))?(?:\s+([a-zA-Z]\w*))?\s*:\s+(.+)", line)
+        try:
+            if not match:
+                raise ValueError("write it like 00:12.30 B2: Blur the username")
+            start, end, where, words = match.groups()
+            if where and where.lower() not in names:
+                raise ValueError(f"“{where}” is not a place. Use A1 to C3, top, middle, bottom, left, center or right")
+            a = parse_time(start, doc["frames"])
+            b = parse_time(end, doc["frames"]) if end else a
+            a, b = min(a, b), max(a, b)
+            rect = [round(v, 5) for v in REGIONS[names[where.lower()]]] if where else None
+            notes.append(dict(a=a, b=b, frame=a, rect=rect, tag="General", text=" ".join(words.split())[:600]))
+        except ValueError as problem:
+            problems.append(f"Line {number}: {problem}")
+    if problems:
+        raise ValueError(" ".join(problems[:10]))
+    if not notes:
+        raise ValueError("Write at least one note.")
+    if len(notes) > 60:
+        raise ValueError("Add up to 60 notes at a time.")
+    return notes
+
+
 def style_form(doc, token):
     options = "".join(f'<option value="{k}">{esc(s["name"])} ({esc(s["group"])})</option>' for k, s in styles.STYLES.items())
     return f"""<form class="box" method="post" action="/agent/{doc['id']}/style">
@@ -316,36 +402,21 @@ def register(app, access):
         if not token:
             return page("Link expired", "<h1>This link has expired</h1><p>Ask the person to copy a new link "
                         "from Cutnote: AI help, then Turn on the AI page.</p>", 403)
-        response = redirect("/agent", 303)
+        # The link opens the video the person was on, so an AI does not browse the library.
+        chosen = str(request.args.get("clip") or "")
+        known = re.fullmatch("[a-z0-9_-]{1,48}", chosen) and (studio.LIB / chosen / "clip.json").is_file()
+        response = redirect("/agent/" + chosen if known else "/agent", 303)
         access.cookie(response, token)
         return response
 
     @app.get("/agent")
     def agent_home():
-        manual, remembered = preferences(studio)
         with studio.lock:
             docs = studio.docs()[::-1]
-        clips = "".join(
-            f'<li><a href="/agent/{d["id"]}">{esc(d["title"])}</a> · {tc(d["frames"])} long · {d.get("aspect", "9:16")}'
-            f' · {len(d["notes"])} notes</li>' for d in docs) or "<li>No videos yet.</li>"
-        examples = [n for d in docs for n in d["notes"]][-10:]
-        prefs = ("".join(f"<li>{esc(x)}</li>" for x in ([manual] if manual else []) + remembered)
-                 or "<li>None saved yet.</li>")
-        sample = "".join(f"<li>{esc(n['tag'])}: {esc(n['text'].splitlines()[0])}</li>" for n in examples) or "<li>None yet.</li>"
-        return page("AI notes", f"""<h1>Cutnote notes for AI helpers</h1>
-<p>You are helping a video creator. Cutnote keeps their notes for the person or AI who edits the video.
-You only add notes. You cannot edit the video, and you don’t need to.</p>
-<h2>How to help</h2><ol>
-<li>Open the video the person named below.</li>
-<li>Read their editing preferences and earlier notes. Follow them.</li>
-<li>Look at the frame sheet to see the whole video, then open single moments to look closer.</li>
-<li>Add one note for each change with the form. Pick the closest choices; Cutnote writes the note.</li>
-<li>Stop when you have added what the person asked for, then tell them how many notes you added.</li></ol>
-<p><small>Times look like <span class="t">00:12.30</span>: minutes, seconds, then frames at 60 per second.
-Plain seconds like 12.5 also work. To save effort, look at the frame sheet first and open only the moments you need.</small></p>
-<h2>Videos</h2><ul>{clips}</ul>
-<h2>This creator’s editing preferences</h2><ul>{prefs}</ul>
-<h2>How this creator usually asks for changes</h2><ul>{sample}</ul>""")
+        clips = "".join(f'<li><a href="/agent/{d["id"]}">{esc(d["title"])}</a> · {tc(d["frames"])}</li>'
+                        for d in docs) or "<li>No videos yet.</li>"
+        return page("Videos", f"""<h1>Choose a video</h1>
+<p>Open only the video the person named. Each video has its own notes.</p><ul>{clips}</ul>""")
 
     @app.get("/agent/<id>")
     def agent_video(id):
@@ -356,17 +427,21 @@ Plain seconds like 12.5 also work. To save effort, look at the frame sheet first
         moments = ", ".join(f'<a href="/agent/{id}/at/{f}">{k}: {tc(f)}</a>' for k, f in enumerate(sheet_times(doc), 1))
         added = request.args.get("added")
         message = f'<p class="box ok">Added: {esc(added)}</p>' if added else ""
-        return page(doc["title"], f"""<p><a href="/agent">All videos</a> · <a href="/agent/{id}.txt">Plain text version</a></p>
-<h1>{esc(doc['title'])}</h1>{message}
+        manual, remembered = preferences(studio)
+        wishes = "".join(f"<li>{esc(x)}</li>" for x in ([manual] if manual else []) + remembered)
+        wishes = f"<h2>This creator’s style</h2><ul>{wishes}</ul>" if wishes else ""
+        return page(doc["title"], f"""<h1>{esc(doc['title'])}</h1>{message}
 <p>{tc(doc['frames'])} long · {doc.get('aspect', '9:16')} · sound: {'yes' if doc.get('audio') else 'no'} · {len(notes)} notes</p>
+<p>Add notes for the person’s video editor. You can’t edit the video here. Look at the frame sheet, open a single
+moment only if you need detail, then add all your notes in one go in step 3. Then say how many you added.</p>{wishes}
 <h2>1. See the whole video</h2>
 <img src="/agent/{id}/sheet.jpg" alt="Frame sheet: {len(sheet_times(doc))} frames from start to end, numbered and labelled with their times">
 <p>Open a frame up close: {moments}</p>
 <h2>2. Notes so far</h2><ol>{listed}</ol>
-<h2>3. Add a note</h2><p><small>Open a moment first to see the grid (cells A1 to C3: columns A, B, C from the left, rows 1, 2, 3 from the top).</small></p>
-{form(doc, token)}
-<h2>Or plan a creator style</h2><p><small>Cutnote proposes notes for a style like Big challenge or Vlog. You choose which to add.</small></p>
-{style_form(doc, token)}""")
+<h2>3. Add your notes</h2>{lines_form(doc, token)}
+<details><summary>Add one note from fixed choices</summary>{form(doc, token)}</details>
+<details><summary>Plan a creator style</summary><p><small>Cutnote proposes notes for a style like Big challenge or Vlog. You choose which to add.</small></p>
+{style_form(doc, token)}</details>""")
 
     @app.get("/agent/<id>.txt")
     def agent_text(id):
@@ -405,6 +480,20 @@ Plain seconds like 12.5 also work. To save effort, look at the frame sheet first
     @app.get("/agent/<id>/sheet.jpg")
     def agent_sheet_image(id):
         return sheet(studio, clip(id))
+
+    @app.post("/agent/<id>/notes")
+    def agent_add_lines(id):
+        doc = clip(id)
+        text = request.form.get("lines", "")
+        try:
+            notes = notes_from_lines(doc, text)
+        except ValueError as problem:
+            message = f'<p class="box err">{esc(problem)}<br>Nothing was added. Fix it and press Add notes again.</p>'
+            return page("Check the notes", f'<h1>Check the notes</h1>{lines_form(doc, access.form_token(), text, message)}'
+                        f'<p><a href="/agent/{id}">Back to the video</a></p>', 400)
+        access.add_notes(id, [dict(notes=notes)])
+        count = "1 note" if len(notes) == 1 else f"{len(notes)} notes"
+        return page("Notes added", f'<h1>Added {count}</h1><p><a href="/agent/{id}">Back to the video</a></p>')
 
     @app.post("/agent/<id>/note")
     def agent_add(id):
